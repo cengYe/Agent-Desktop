@@ -3625,6 +3625,16 @@ function bindEvents() {
   })
   els.attachBtn.addEventListener('click', () => els.imageInput.click())
   els.imageInput.addEventListener('change', () => void addImageFiles(els.imageInput.files))
+  els.promptInput.addEventListener('paste', (event) => {
+    const items = Array.from(event.clipboardData?.items || [])
+    const files = items
+      .filter((item) => item.kind === 'file' && String(item.type || '').startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter(Boolean)
+    if (!files.length) return
+    event.preventDefault()
+    void addImageFiles(files)
+  })
   els.attachmentTray.addEventListener('click', (event) => {
     const button = event.target.closest('[data-remove-attachment]')
     if (!button) return
