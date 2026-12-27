@@ -24,21 +24,21 @@ Claude Desk 是一个面向桌面宽屏的 Claude Code 图形操作台。它把�
 
 ## 启动
 
-### 通过 GitHub + npm 安装（当前可用）
+### 通过 GitHub Release + npm 安装（当前可用）
 
 每个伙伴在自己的电脑上执行一次：
 
 ```powershell
 npm install -g bun
 npm install -g anyplane
-npm install -g github:cengYe/claude-code-desk
+npm install -g https://github.com/cengYe/claude-code-desk/releases/download/v1.0.0/claude-code-desk-1.0.0.tgz
 claude-desk doctor
 claude-desk
 ```
 
 `claude-desk` 默认会在 `127.0.0.1:7481` 启动服务，优先用 Edge 的独立应用窗口打开桌面界面，然后自动复用或启动本机 Anyplane。关闭终端中的命令或按 `Ctrl+C` 即可停止桌面端服务。
 
-`npm install -g github:cengYe/claude-code-desk` 会使用 npm 安装仓库中的当前版本，并生成全局 `claude-desk` 命令，不需要伙伴手动克隆仓库。
+上面的命令使用 npm 直接安装 GitHub Release 中的正式 tarball，并生成全局 `claude-desk` 命令，不需要伙伴手动克隆仓库。升级版本时，把 URL 中的 `v1.0.0` 和文件名替换为新版本号即可。
 
 等 npm Registry 正式发布后，也可以改用更短的命令：
 

@@ -6,6 +6,6 @@ node_modules/
 Thumbs.db
 .desk-server.pid
 test-output/
-.npm-cache/
-.install-test/
+.npm-cache*/
+.install-test*/
 *.tgz
