@@ -486,6 +486,7 @@ button:disabled { cursor: not-allowed; }
 .u417-filter button {
   flex: 1;
   height: 27px;
+  padding: 0 4px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -1024,6 +1025,8 @@ button:disabled { cursor: not-allowed; }
   box-shadow: 0 8px 18px -12px var(--shadow-strong);
 }
 .assistant-avatar svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.assistant-avatar.is-codex { background: linear-gradient(140deg, #1e2428, #347b87); color: #f4fbfc; }
+.assistant-codex-mark { font-family: var(--font-mono); font-size: 10px; font-weight: 800; letter-spacing: -0.06em; }
 .assistant-body { min-width: 0; flex: 1; padding-top: 1px; }
 .assistant-head { display: flex; align-items: center; gap: 8px; height: 29px; margin-bottom: 2px; }
 .assistant-head b { font-family: var(--font-display); font-size: 14px; font-weight: 700; color: var(--ink); }
@@ -2006,6 +2009,29 @@ button:disabled { cursor: not-allowed; }
 .modal-head h2 { margin: 4px 0 5px; font-family: var(--font-display); font-size: 24px; font-weight: 700; line-height: 1.2; letter-spacing: -0.03em; }
 .modal-head p { margin: 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.6; }
 .directory-input-row { margin-top: 19px; }
+.new-session-backends { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
+.new-backend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 58px;
+  padding: 8px 11px;
+  border: 0;
+  border-radius: 13px;
+  background: var(--panel-surface);
+  color: var(--ink-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  text-align: left;
+  transition: background-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.35s var(--ux-spring);
+}
+.new-backend:hover { background: var(--surface-2); color: var(--ink); }
+.new-backend:active { transform: scale(0.98); }
+.new-backend.is-active { background: var(--surface); color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 4px var(--accent-soft), 0 12px 24px -20px var(--shadow-strong); }
+.new-backend-mark { display: grid; place-items: center; width: 31px; height: 31px; flex: none; border-radius: 10px; background: var(--ink); color: var(--surface); font-family: var(--font-mono); font-size: 9px; font-weight: 800; }
+.new-backend-mark.is-codex { background: linear-gradient(140deg, #1e2428, #347b87); color: #f4fbfc; }
+.new-backend > span:last-child { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.new-backend b { font-size: 12.5px; font-weight: 700; }
+.new-backend small { font-size: 10px; line-height: 1.35; color: var(--ink-3); }
 .directory-input-row > label { display: block; margin-bottom: 6px; color: var(--ink-3); font-family: var(--font-mono); font-size: 9px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 .directory-input-wrap { display: flex; gap: 7px; }
 .directory-input-wrap input {
@@ -2206,6 +2232,7 @@ button:disabled { cursor: not-allowed; }
   .u455.approval-card .u455-b { flex: 1; }
   .modal-card { padding: 17px; }
   .modal-head h2 { font-size: 21px; }
+  .new-session-backends { grid-template-columns: 1fr; }
   .modal-foot { flex-wrap: wrap; }
   .modal-foot > span { width: 100%; flex-basis: 100%; }
   .directory-browser { max-height: 240px; }
@@ -2217,7 +2244,7 @@ button:disabled { cursor: not-allowed; }
 @media (max-width: 520px) {
   .topbar-title { max-width: 36vw; }
   .topbar-meta .branch-pill, #branchSep, #sessionCwd { display: none; }
-  .topbar-meta::after { content: "Claude Code · 与 Anyplane 同步"; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 9px; }
+  .topbar-meta::after { content: "Claude / Codex · Anyplane 同步"; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 9px; }
   .assistant-avatar { width: 27px; height: 27px; border-radius: 9px; }
   .msg-row { gap: 10px; }
   .msg-user-card { padding: 12px 13px 11px 16px; }

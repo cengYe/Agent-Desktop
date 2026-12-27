@@ -98,13 +98,15 @@ export function groupSessions(sessions, now = Date.now()) {
   return groups.filter((group) => group.items.length > 0)
 }
 
-export function sessionMatches(session, filter = 'claude', query = '') {
+export function isInternalObserverSession(session) {
+  const cwd = String(session?.cwd || '').replace(/\\/g, '/')
+  const title = String(session?.title || '').toLowerCase()
+  return cwd.includes('/.claude-mem/observer-sessions') || title === 'claude-mem observer'
+}
+
+export function sessionMatches(session, filter = 'all', query = '') {
   if (filter !== 'all' && session.backend !== filter) return false
-  if (filter === 'claude') {
-    const cwd = String(session.cwd || '').replace(/\\/g, '/')
-    const title = String(session.title || '').toLowerCase()
-    if (cwd.includes('/.claude-mem/observer-sessions') || title === 'claude-mem observer') return false
-  }
+  if (isInternalObserverSession(session)) return false
   const q = query.trim().toLowerCase()
   if (!q) return true
   return [session.title, session.lastPrompt, session.cwd, session.sessionId, session.gitBranch]
@@ -112,7 +114,7 @@ export function sessionMatches(session, filter = 'claude', query = '') {
     .some((value) => String(value).toLowerCase().includes(q))
 }
 
-export function filterSessions(sessions, filter = 'claude', query = '') {
+export function filterSessions(sessions, filter = 'all', query = '') {
   return sessions.filter((session) => sessionMatches(session, filter, query))
 }
 
@@ -136,6 +138,11 @@ export function statusDescription(session, live = {}, wsConnected = false) {
   if (session.backend === 'claude') {
     if (live.spawned) return { key: 'idle', label: 'Claude 空闲' }
     if (session.live) return { key: 'idle', label: '外部会话跟踪中' }
+    return { key: 'offline', label: '配置就绪后启动' }
+  }
+  if (session.backend === 'codex') {
+    if (live.spawned) return { key: 'idle', label: 'Codex 空闲' }
+    if (session.live) return { key: 'idle', label: '外部 Codex 跟踪中' }
     return { key: 'offline', label: '配置就绪后启动' }
   }
   return status

@@ -13,6 +13,7 @@ import {
   normalizeToolCommand,
   renderMarkdown,
   summarizeTool,
+  statusDescription,
   updateToolResult,
 } from '../public/core.js'
 
@@ -129,9 +130,27 @@ describe('session grouping and approvals', () => {
     { key: 'c', backend: 'codex', title: 'Old codex', cwd: 'D:\\old', mtime: now - 10 * 86_400_000 },
   ]
 
-  test('filters Claude Code sessions by default and searches paths', () => {
+  test('filters explicit backends and searches paths', () => {
     expect(filterSessions(sessions, 'claude', '').map((item) => item.key)).toEqual(['a', 'b'])
     expect(filterSessions(sessions, 'all', 'site').map((item) => item.key)).toEqual(['b'])
+  })
+
+  test('shows both real backends together while hiding internal observer sessions', () => {
+    const observer = {
+      key: 'observer',
+      backend: 'claude',
+      title: 'claude-mem observer',
+      cwd: 'C:\\Users\\Administrator\\.claude-mem\\observer-sessions',
+      mtime: now,
+    }
+    const combined = [...sessions, observer]
+    expect(filterSessions(combined, 'all', '').map((item) => item.key)).toEqual(['a', 'b', 'c'])
+    expect(filterSessions(combined, 'codex', '').map((item) => item.key)).toEqual(['c'])
+  })
+
+  test('describes idle Claude and Codex sessions with the right backend name', () => {
+    expect(statusDescription({ backend: 'claude', managed: {} }, { spawned: true }, true)).toEqual({ key: 'idle', label: 'Claude 空闲' })
+    expect(statusDescription({ backend: 'codex', managed: {} }, { spawned: true }, true)).toEqual({ key: 'idle', label: 'Codex 空闲' })
   })
 
   test('groups sessions into today, yesterday, week and older buckets', () => {

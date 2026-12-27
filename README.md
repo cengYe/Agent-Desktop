@@ -1,6 +1,6 @@
 # Claude Desk
 
-Claude Desk 是一个面向桌面宽屏的 Claude Code 图形操作台。它把现有 Anyplane 的会话核、Claude Code 进程管理、历史记录、审批与实时 WebSocket 事件复用为新界面，不替换也不修改 Anyplane。
+Claude Desk 是一个同时面向 Claude Code 与 Codex 的桌面宽屏图形操作台。它把现有 Anyplane 的会话核、进程管理、历史记录、审批与实时 WebSocket 事件复用为新界面，不替换也不修改 Anyplane。
 
 桌面端与 Anyplane 手机端共用同一个 `7480` 服务，因此：
 
@@ -13,11 +13,11 @@ Claude Desk 是一个面向桌面宽屏的 Claude Code 图形操作台。它把�
 ## 界面能力
 
 - 三栏桌面工作台：历史会话侧栏、实时对话区、会话详情检查器。
-- 历史会话按日期分组，可按 Claude Code / 全部筛选，并按标题、目录、最后提示搜索。
+- 默认同时展示 Claude Code 与 Codex 会话，支持全部 / Claude Code / Codex 三档筛选，并按标题、目录、最后提示搜索。
 - 支持实时流式文本、思考过程、工具调用输入/输出、错误、上下文压缩与后台任务事件。
 - 支持工具审批、本会话允许、工具轨迹跳转、代码块复制和消息复制。
-- 支持模型、权限模式、思考强度切换；忙碌时可排队发送或中断当前生成。
-- 新会话带本机目录浏览器；支持粘贴目录路径逐级选择。
+- 支持 Claude Code 与 Codex 各自的模型目录、权限模式、思考强度切换；忙碌时可排队发送或中断当前生成。
+- 新会话可选择 Claude Code 或 Codex 后端，并带本机目录浏览器；支持粘贴目录路径逐级选择。
 - 历史记录分页加载；长会话不会一次渲染全部内容。
 - 支持本地图片附件（PNG/JPEG/GIF/WebP，单张不超过 5MB，最多 4 张）。
 - 浅色/深色主题、可折叠侧栏、移动宽度抽屉适配，以及 `prefers-reduced-motion`。
@@ -30,14 +30,14 @@ Claude Desk 是一个面向桌面宽屏的 Claude Code 图形操作台。它把�
 
 ```powershell
 npm install -g bun
-npm install -g https://github.com/cengYe/claude-code-desk/releases/download/v1.0.3/claude-code-desk-1.0.3.tgz
+npm install -g https://github.com/cengYe/claude-code-desk/releases/download/v1.0.4/claude-code-desk-1.0.4.tgz
 claude-desk doctor
 claude-desk
 ```
 
 `claude-code-desk` 会通过 npm 依赖自动安装 `anyplane@^0.3.3`（当前兼容范围 `0.3.x`），伙伴不需要额外执行 `npm install -g anyplane`。`claude-desk` 默认会在 `127.0.0.1:7481` 启动服务，优先用 Edge 的独立应用窗口打开桌面界面，然后自动复用或启动包内 Anyplane。关闭终端中的命令或按 `Ctrl+C` 即可停止桌面端服务。
 
-上面的命令使用 npm 直接安装 GitHub Release 中的正式 tarball，并生成全局 `claude-desk` 命令，不需要伙伴手动克隆仓库或单独安装 Anyplane。升级版本时，把 URL 中的 `v1.0.3` 和文件名替换为新版本号即可。
+上面的命令使用 npm 直接安装 GitHub Release 中的正式 tarball，并生成全局 `claude-desk` 命令，不需要伙伴手动克隆仓库或单独安装 Anyplane。升级版本时，把 URL 中的 `v1.0.4` 和文件名替换为新版本号即可。
 
 等 npm Registry 正式发布后，也可以改用更短的命令：
 

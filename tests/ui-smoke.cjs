@@ -1,12 +1,15 @@
 /* Browser smoke test. Run with the desktop server on CLAUDE_DESK_URL (default 7481). */
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
 const path = require('node:path')
 const { chromium } = require(process.env.PLAYWRIGHT_CORE_PATH || 'playwright-core')
 
 const BASE_URL = process.env.CLAUDE_DESK_URL || 'http://127.0.0.1:7481'
 const OUTPUT_DIR = path.resolve(__dirname, '..', 'test-output')
+const TEST_CODEX_CWD = path.join(OUTPUT_DIR, 'codex-new-session-cwd')
 
 async function main() {
+  fs.mkdirSync(TEST_CODEX_CWD, { recursive: true })
   const browser = await chromium.launch({ headless: true })
   const issues = []
   const watch = (page, label) => {
@@ -14,6 +17,9 @@ async function main() {
       if (message.type() === 'error' || message.type() === 'warning') issues.push(`${label}:${message.type()}:${message.text()}`)
     })
     page.on('pageerror', (error) => issues.push(`${label}:pageerror:${error.message}`))
+    page.on('response', (response) => {
+      if (response.status() >= 400) issues.push(`${label}:http${response.status()}:${response.url()}`)
+    })
   }
 
   const desktopContext = await browser.newContext({ viewport: { width: 1440, height: 930 }, colorScheme: 'light' })
@@ -25,6 +31,22 @@ async function main() {
 
   const sidebarRows = await page.locator('[data-session-select]').count()
   assert(sidebarRows > 0 && sidebarRows < 80, `expected project sessions, got ${sidebarRows}`)
+  assert.equal(await page.locator('[data-session-filter="all"]').getAttribute('aria-selected'), 'true')
+  const mixedBadges = (await page.locator('.u417-av').allTextContents()).join(' ')
+  assert(mixedBadges.includes('CC') && mixedBadges.includes('CX'), 'default view should show Claude Code and Codex together')
+
+  await page.locator('[data-session-filter="codex"]').click()
+  await page.waitForTimeout(180)
+  const codexOnlyBadges = await page.locator('.u417-av').allTextContents()
+  assert(codexOnlyBadges.length > 0 && codexOnlyBadges.every((text) => text.startsWith('CX')))
+  await page.locator('[data-session-filter="claude"]').click()
+  await page.waitForTimeout(180)
+  const claudeOnlyBadges = await page.locator('.u417-av').allTextContents()
+  assert(claudeOnlyBadges.length > 0 && claudeOnlyBadges.every((text) => text.startsWith('CC')))
+  await page.locator('[data-session-select]').first().click()
+  await page.waitForTimeout(750)
+  await page.locator('[data-session-filter="all"]').click()
+  await page.waitForTimeout(220)
 
   await page.locator('#sessionSearch').fill('Anyplane')
   await page.waitForTimeout(180)
@@ -49,6 +71,10 @@ async function main() {
   await page.waitForSelector('#newSessionModal:not([hidden])')
   await page.waitForTimeout(500)
   assert((await page.locator('.directory-entry').count()) > 0)
+  assert.equal(await page.locator('.new-backend').count(), 2)
+  await page.locator('[data-new-backend="codex"]').click()
+  assert.equal(await page.locator('[data-new-backend="codex"]').getAttribute('aria-checked'), 'true')
+  assert((await page.locator('#newSessionTitle').textContent()).includes('Codex'))
   const firstEntry = page.locator('.directory-entry').first()
   const iconBox = await firstEntry.locator('.directory-entry-icon').boundingBox()
   assert(iconBox && iconBox.width < 40, 'folder icon should not stretch')
@@ -90,6 +116,18 @@ async function main() {
   await page.waitForTimeout(660)
   assert((await page.locator('#sidebar').evaluate((el) => el.getBoundingClientRect().width)) > 250)
   await page.screenshot({ path: path.join(OUTPUT_DIR, 'desktop-dark.png') })
+
+  await page.keyboard.press('Control+N')
+  await page.waitForSelector('#newSessionModal:not([hidden])')
+  await page.locator('[data-new-backend="codex"]').click()
+  await page.locator('#newSessionCwd').fill(TEST_CODEX_CWD)
+  await page.waitForTimeout(200)
+  await page.locator('#newSessionCreate').click()
+  await page.waitForFunction(() => window.__claudeDesk.state.activeSession?.backend === 'codex' && window.__claudeDesk.state.activeSession?.sessionId === 'new')
+  await page.waitForTimeout(800)
+  assert.equal(await page.evaluate(() => window.__claudeDesk.state.activeSession?.sessionId), 'new')
+  assert((await page.locator('#promptInput').getAttribute('placeholder')).includes('Codex'))
+  await page.screenshot({ path: path.join(OUTPUT_DIR, 'dual-backend.png') })
 
   const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light' })
   const mobile = await mobileContext.newPage()

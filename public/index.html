@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#1b1a18" />
-    <title>Claude Desk · Claude Code 桌面操作台</title>
+    <title>Claude Desk · Claude Code &amp; Codex 桌面操作台</title>
     <!--
       Lucian UX/UI Prompt #417 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#417
       Lucian UX/UI Prompt #452 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#452
@@ -37,7 +37,7 @@
               </span>
               <div class="u417-brand u417-lb">
                 <b>Claude Desk</b>
-                <small>Code Console</small>
+                <small>Agent Console</small>
               </div>
               <button type="button" class="u417-rail-new" id="railNewSession" aria-label="新建会话" title="新建会话">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11"/></svg>
@@ -47,7 +47,7 @@
             <div class="u417-primary u417-lb">
               <button type="button" class="u417-new-btn" id="newSessionBtn">
                 <span class="u417-new-ic" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11"/></svg></span>
-                <span>新建 Claude 会话</span>
+                <span>新建会话</span>
                 <kbd>Ctrl N</kbd>
               </button>
             </div>
@@ -66,8 +66,9 @@
             </div>
 
             <div class="u417-filter u417-lb" role="tablist" aria-label="会话来源">
-              <button type="button" class="is-active" data-session-filter="claude" role="tab" aria-selected="true">Claude Code</button>
-              <button type="button" data-session-filter="all" role="tab" aria-selected="false">全部</button>
+              <button type="button" class="is-active" data-session-filter="all" role="tab" aria-selected="true">全部</button>
+              <button type="button" data-session-filter="claude" role="tab" aria-selected="false">Claude Code</button>
+              <button type="button" data-session-filter="codex" role="tab" aria-selected="false">Codex</button>
             </div>
 
             <div class="u417-list-wrap">
@@ -77,7 +78,7 @@
               <div id="sessionListEmpty" class="u417-empty u417-lb" hidden>
                 <span aria-hidden="true">∅</span>
                 <b>没有匹配的会话</b>
-                <small>调整搜索词或新建一个 Claude Code 会话</small>
+                <small>调整搜索词，或新建 Claude Code / Codex 会话</small>
               </div>
               <div id="sessionListLoading" class="u417-empty u417-lb">
                 <span class="spinner" aria-hidden="true"></span>
@@ -168,9 +169,9 @@
                   <div class="empty-mark" aria-hidden="true">
                     <svg viewBox="0 0 28 28"><path d="M7 8.2A9.2 9.2 0 0 1 21 15c0 5-3.8 8.2-8.2 8.2-3.5 0-6.4-2-7.6-5.1"/><path d="M4 14.2 6.6 17l3.8-2.8M6.3 16.8A9.2 9.2 0 0 1 6.1 13"/></svg>
                   </div>
-                  <span class="eyebrow">CLAUDE CODE WORKSPACE</span>
+                  <span class="eyebrow">AI AGENT WORKSPACE</span>
                   <h1 id="emptyTitle">从一个清晰的指令开始</h1>
-                  <p id="emptyDescription">选择左侧历史会话继续工作，或新建一个 Claude Code 会话。实时输出、工具调用与审批会显示在这里。</p>
+                  <p id="emptyDescription">选择左侧历史会话继续工作，或新建 Claude Code / Codex 会话。实时输出、工具调用与审批会显示在这里。</p>
                   <div class="empty-actions" id="emptyActions">
                     <button type="button" class="empty-primary" id="emptyNewSession">新建会话</button>
                     <button type="button" class="empty-secondary" id="emptyOpenPalette">打开命令面板 <kbd>Ctrl K</kbd></button>
@@ -190,7 +191,7 @@
             </button>
 
             <div class="composer-wrap" id="composerWrap">
-              <!-- Lucian UX/UI Prompt #452 · AI prompt box · adapted as the Claude Code command composer -->
+              <!-- Lucian UX/UI Prompt #452 · AI prompt box · adapted as the Claude Code / Codex command composer -->
               <div class="ux u452 app-composer" id="composer">
                 <div class="u452-box composer-box" id="composerBox">
                   <i class="u452-glow" aria-hidden="true"></i>
@@ -200,7 +201,7 @@
                     <button type="button" id="jumpApprovalBtn">查看审批</button>
                   </div>
                   <div class="attachment-tray" id="attachmentTray" hidden></div>
-                  <textarea class="u452-ta composer-ta" id="promptInput" rows="1" aria-label="发送给 Claude Code 的指令" placeholder="向 Claude Code 发送指令… Enter 发送，Shift+Enter 换行" spellcheck="false"></textarea>
+                  <textarea class="u452-ta composer-ta" id="promptInput" rows="1" aria-label="发送给 AI Agent 的指令" placeholder="向 Claude Code 或 Codex 发送指令… Enter 发送，Shift+Enter 换行" spellcheck="false"></textarea>
                   <div class="u452-bar composer-bar">
                     <button type="button" class="u452-add" id="attachBtn" aria-label="添加图片" title="添加图片">
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -288,11 +289,21 @@
           <div class="modal-head">
             <div>
               <span class="eyebrow">NEW SESSION</span>
-              <h2 id="newSessionTitle">新建 Claude Code 会话</h2>
-              <p>选择代码项目目录。新会话与 Anyplane 手机端使用同一套 Claude Code 环境。</p>
+              <h2 id="newSessionTitle">新建 AI 会话</h2>
+              <p>选择 Claude Code 或 Codex 后端及项目目录。新会话与 Anyplane 手机端共享同一套环境。</p>
             </div>
             <button type="button" class="icon-btn" id="newSessionClose" aria-label="关闭新建会话">
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+            </button>
+          </div>
+          <div class="new-session-backends" role="radiogroup" aria-label="选择会话后端">
+            <button type="button" class="new-backend is-active" data-new-backend="claude" role="radio" aria-checked="true">
+              <span class="new-backend-mark" aria-hidden="true">CC</span>
+              <span><b>Claude Code</b><small>Claude Code 会话、工具与检查点</small></span>
+            </button>
+            <button type="button" class="new-backend" data-new-backend="codex" role="radio" aria-checked="false">
+              <span class="new-backend-mark is-codex" aria-hidden="true">CX</span>
+              <span><b>Codex</b><small>使用当前 Codex / DeepSeek 配置</small></span>
             </button>
           </div>
           <div class="directory-input-row">

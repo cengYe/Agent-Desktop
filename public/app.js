@@ -173,13 +173,15 @@ const initialTheme = storedTheme === 'dark' || storedTheme === 'light'
   : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
 
 const state = {
-  deskVersion: '1.0.3',
+  deskVersion: '1.0.4',
   adapterFor: 'anyplane 0.3.x',
   backendReady: false,
   sessions: [],
   activeKey: null,
   activeSession: null,
-  filter: localStorage.getItem('claude-desk.filter') === 'all' ? 'all' : 'claude',
+  filter: ['all', 'claude', 'codex'].includes(localStorage.getItem('claude-desk.filter.v2'))
+    ? localStorage.getItem('claude-desk.filter.v2')
+    : 'all',
   query: '',
   searchActive: -1,
   searchList: [],
@@ -190,6 +192,7 @@ const state = {
     models: ['haiku', 'sonnet', 'opus', 'fable'],
   },
   modelNames: {},
+  codexModels: [],
   backends: {},
   modelSelections: readStoredJson('claude-desk.models', {}),
   modeSelections: readStoredJson('claude-desk.modes', {}),
@@ -224,7 +227,7 @@ const state = {
   attachments: [],
   composerMenu: null,
   palette: { open: false, items: [], active: 0, closeTimer: 0, doneTimer: 0, actionTimer: 0 },
-  newSession: { open: false, browsePath: '', selectedPath: '', parent: null, entries: [], home: '', loading: false },
+  newSession: { open: false, backend: 'claude', browsePath: '', selectedPath: '', parent: null, entries: [], home: '', loading: false },
   renameKey: null,
   rowMenuKey: null,
   inspectorTab: 0,
@@ -332,18 +335,29 @@ function modelDisplayValue() {
   const stored = selectedModelValue()
   if (stored) return stored
   const current = state.initInfo.model || state.live.model || ''
+  if (state.activeSession?.backend === 'codex') {
+    return current || state.codexModels.find((model) => model.isDefault)?.id || state.codexModels[0]?.id || ''
+  }
   return tierForModelName(current) || current || ''
 }
 
 function modelDisplayLabel() {
   const value = modelDisplayValue()
   if (!value) return '自动模型'
+  if (state.activeSession?.backend === 'codex') {
+    const model = state.codexModels.find((item) => item.id === value)
+    const label = model?.label || value
+    return String(label).length > 24 ? `${String(label).slice(0, 24)}…` : String(label)
+  }
   if (MODEL_LABELS[value]) return MODEL_LABELS[value]
   return String(value).length > 24 ? `${String(value).slice(0, 24)}…` : String(value)
 }
 
 function modelDetailedLabel(value) {
   if (!value) return '自动模型'
+  if (state.activeSession?.backend === 'codex') {
+    return state.codexModels.find((item) => item.id === value)?.label || value
+  }
   if (state.modelNames?.[value]) {
     const info = state.modelNames[value]
     if (info.id && info.id !== value) return `${MODEL_LABELS[value] || value} · ${info.id}`
@@ -878,7 +892,7 @@ function updateEmptyState() {
 
   if (!session) {
     els.emptyTitle.textContent = '从一个清晰的指令开始'
-    els.emptyDescription.textContent = '选择左侧历史会话继续工作，或新建一个 Claude Code 会话。实时输出、工具调用与审批会显示在这里。'
+    els.emptyDescription.textContent = '选择左侧历史会话继续工作，或新建 Claude Code / Codex 会话。实时输出、工具调用与审批会显示在这里。'
     els.emptyNewSession.textContent = '新建会话'
     els.quickPrompts.hidden = false
     return
@@ -894,15 +908,16 @@ function updateEmptyState() {
 
   if (session.dirExists === false) {
     els.emptyTitle.textContent = '工作目录已不存在'
-    els.emptyDescription.textContent = `无法在 ${session.cwd || '原目录'} 启动 Claude Code。请新建一个指向有效目录的会话，或回到 Anyplane 归档此会话。`
+    els.emptyDescription.textContent = `无法在 ${session.cwd || '原目录'} 启动 ${session.backend === 'codex' ? 'Codex' : 'Claude Code'}。请新建一个指向有效目录的会话，或回到 Anyplane 归档此会话。`
     els.emptyNewSession.textContent = '新建会话'
     els.quickPrompts.hidden = true
     return
   }
 
   els.emptyTitle.textContent = session.sessionId === 'new' ? '新会话已就绪' : '从下一条指令继续'
+  const agentName = session.backend === 'codex' ? 'Codex' : 'Claude Code'
   els.emptyDescription.textContent = session.sessionId === 'new'
-    ? `当前目录：${session.cwd}。输入第一条指令后，Claude Code 会启动并把会话同步到 Anyplane。`
+    ? `当前目录：${session.cwd}。输入第一条指令后，${agentName} 会启动并把会话同步到 Anyplane。`
     : '这个历史会话还没有可显示的消息。你可以直接发送新指令继续当前会话。'
   els.emptyNewSession.textContent = '新建其他会话'
   els.quickPrompts.hidden = false
@@ -957,6 +972,7 @@ function renderAttachments() {
 
 function updateComposerState() {
   const session = state.activeSession
+  const agentName = session?.backend === 'codex' ? 'Codex' : 'Claude Code'
   const disabled = !session || session.dirExists === false
   const busy = Boolean(session) && isBusy()
   const hasInput = Boolean(els.promptInput.value.trim() || state.attachments.length > 0)
@@ -999,7 +1015,7 @@ function updateComposerState() {
     els.promptInput.placeholder = '生成中，可继续输入并回车排队；留空按 Enter 或点击方块停止…'
     els.sendModeHint.textContent = '实时操作 · 手机端同步显示'
   } else {
-    els.promptInput.placeholder = '向 Claude Code 发送指令… Enter 发送，Shift+Enter 换行'
+    els.promptInput.placeholder = `向 ${agentName} 发送指令… Enter 发送，Shift+Enter 换行`
     els.sendModeHint.textContent = '忙碌时输入内容回车会排队发送'
   }
 
@@ -1020,6 +1036,17 @@ function updateComposerState() {
 }
 
 function composerModelItems() {
+  if (state.activeSession?.backend === 'codex') {
+    const items = state.codexModels.map((model) => ({
+      value: model.id,
+      label: model.label || model.id,
+      detail: model.description || 'Codex 模型',
+      selected: String(modelDisplayValue()) === String(model.id),
+    }))
+    if (items.length) return items
+    const value = modelDisplayValue() || 'default'
+    return [{ value, label: modelDisplayLabel(), detail: '当前 Codex provider 模型', selected: true }]
+  }
   const items = []
   const values = state.config.models?.length ? state.config.models : ['haiku', 'sonnet', 'opus', 'fable']
   for (const value of values) {
@@ -1052,6 +1079,18 @@ function composerModeItems() {
 }
 
 function composerEffortItems() {
+  if (state.activeSession?.backend === 'codex') {
+    const model = state.codexModels.find((item) => item.id === modelDisplayValue()) || state.codexModels[0]
+    const efforts = Array.isArray(model?.efforts) ? model.efforts : []
+    if (efforts.length) {
+      return efforts.map((effort) => ({
+        value: effort.value,
+        label: EFFORT_LABELS[effort.value] || effort.value,
+        detail: effort.description || `Codex reasoning effort: ${effort.value}`,
+        selected: selectedEffortValue() === effort.value,
+      }))
+    }
+  }
   return (state.config.effortLevels || Object.keys(EFFORT_LABELS)).map((value) => ({
     value,
     label: EFFORT_LABELS[value] || value,
@@ -1384,6 +1423,8 @@ function renderToolBlock(block, messageId, index) {
 
 function renderAssistantMessage(message, options = {}) {
   const draft = options.draft === true
+  const isCodex = state.activeSession?.backend === 'codex'
+  const assistantName = isCodex ? 'Codex' : 'Claude'
   const htmlBlocks = []
   const blocks = message.blocks || []
   blocks.forEach((block, index) => {
@@ -1405,9 +1446,9 @@ function renderAssistantMessage(message, options = {}) {
   })
   if (!htmlBlocks.length) return ''
   return `<div class="msg-row assistant-row" data-message-id="${escapeHtml(message.id)}">
-    <span class="assistant-avatar" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 7.2A8.8 8.8 0 0 1 21 14c0 4.7-3.7 7.8-8 7.8-3.4 0-6.2-1.9-7.5-4.8"/><path d="M3.7 13.8 6.2 16.5l3.7-2.8M5.8 16.3A8.8 8.8 0 0 1 5.6 13"/></svg></span>
+    <span class="assistant-avatar${isCodex ? ' is-codex' : ''}" aria-hidden="true">${isCodex ? '<span class="assistant-codex-mark">&gt;_</span>' : '<svg viewBox="0 0 24 24"><path d="M6 7.2A8.8 8.8 0 0 1 21 14c0 4.7-3.7 7.8-8 7.8-3.4 0-6.2-1.9-7.5-4.8"/><path d="M3.7 13.8 6.2 16.5l3.7-2.8M5.8 16.3A8.8 8.8 0 0 1 5.6 13"/></svg>'}</span>
     <div class="assistant-body">
-      <div class="assistant-head"><b>Claude</b><small>${draft ? '正在实时生成' : escapeHtml(formatClock(message.timestamp))}</small></div>
+      <div class="assistant-head"><b>${assistantName}</b><small>${draft ? '正在实时生成' : escapeHtml(formatClock(message.timestamp))}</small></div>
       <div class="assistant-blocks">${htmlBlocks.join('')}</div>
     </div>
   </div>`
@@ -2251,10 +2292,10 @@ function connectSocket(epoch = state.socketEpoch) {
 
 function historyUrl(session, { before = null, limit = 300 } = {}) {
   if (!session) return null
+  if (!session.sessionId || session.sessionId === 'new') return null
   if (session.backend === 'codex') {
     return before == null ? `/api/codex/history/${encodeURIComponent(session.sessionId)}` : null
   }
-  if (!session.sessionId || session.sessionId === 'new') return null
   const params = new URLSearchParams({ limit: String(limit) })
   if (before != null) params.set('before', String(before))
   return `/api/history/${encodeURIComponent(session.slug || '')}/${encodeURIComponent(session.sessionId)}?${params}`
@@ -2409,9 +2450,9 @@ function selectSession(key, options = {}) {
   state.activeKey = session.key
   state.activeSession = session
   resetSessionRuntime(session)
-  if (session.backend === 'codex' && state.filter === 'claude') {
+  if (state.filter !== 'all' && session.backend !== state.filter) {
     state.filter = 'all'
-    localStorage.setItem('claude-desk.filter', 'all')
+    localStorage.setItem('claude-desk.filter.v2', 'all')
   }
   history.replaceState(null, '', `#session=${encodeURIComponent(session.key)}`)
   if (options.closeMobile !== false) closeMobileSidebar()
@@ -2440,9 +2481,9 @@ async function refreshSessions(options = {}) {
       const hashKey = new URLSearchParams(location.hash.slice(1)).get('session')
       const preferred = getSessionByKey(hashKey)
         || [...state.sessions]
-          .filter((session) => session.backend === 'claude')
+          .filter((session) => sessionMatches(session, 'all', ''))
           .sort((a, b) => {
-            const score = (item) => (item.status === 'busy' ? 3 : item.live ? 2 : 1)
+            const score = (item) => (item.status === 'busy' ? 4 : item.live || item.managed?.spawned ? 3 : 1)
             return score(b) - score(a) || (Number(b.mtime) || 0) - (Number(a.mtime) || 0)
           })[0]
         || state.sessions[0]
@@ -2552,7 +2593,8 @@ function sendCurrentMessage(textOverride = null) {
     showToast('发送失败', { type: 'error' })
     return false
   }
-  els.composerLive.textContent = wasBusy ? '消息已加入发送队列' : '已发送给 Claude Code'
+  const agentName = session.backend === 'codex' ? 'Codex' : 'Claude Code'
+  els.composerLive.textContent = wasBusy ? '消息已加入发送队列' : `已发送给 ${agentName}`
   announce(wasBusy ? '消息已加入发送队列' : '消息已发送')
   return true
 }
@@ -2826,6 +2868,18 @@ function showNewSessionError(message) {
   els.newSessionError.textContent = message || ''
 }
 
+function renderNewSessionBackend() {
+  const backend = state.newSession.backend === 'codex' ? 'codex' : 'claude'
+  $$('.new-backend', els.newSessionModal).forEach((button) => {
+    const selected = button.dataset.newBackend === backend
+    button.classList.toggle('is-active', selected)
+    button.setAttribute('aria-checked', String(selected))
+  })
+  const title = $('#newSessionTitle')
+  if (title) title.textContent = backend === 'codex' ? '新建 Codex 会话' : '新建 Claude Code 会话'
+  els.newSessionCreate.textContent = `在此目录新建 ${backend === 'codex' ? 'Codex' : 'Claude Code'} 会话`
+}
+
 function renderDirectoryQuick() {
   const candidates = []
   const seen = new Set()
@@ -2901,6 +2955,11 @@ function openNewSessionModal() {
   if (state.palette.open) closePalette(true)
   const ns = state.newSession
   ns.open = true
+  ns.backend = state.activeSession?.backend
+    || (state.filter !== 'all' ? state.filter : null)
+    || localStorage.getItem('claude-desk.lastBackend')
+    || 'claude'
+  if (ns.backend !== 'codex') ns.backend = 'claude'
   ns.selectedPath = ''
   ns.browsePath = ''
   ns.entries = []
@@ -2909,6 +2968,7 @@ function openNewSessionModal() {
   els.newSessionError.hidden = true
   els.newSessionCwd.value = ''
   els.newSessionModal.hidden = false
+  renderNewSessionBackend()
   renderDirectoryQuick()
   const initial = localStorage.getItem('claude-desk.lastCwd') || state.activeSession?.cwd || ''
   void browseDirectory(initial)
@@ -2927,6 +2987,7 @@ function closeNewSessionModal() {
 
 async function createNewSession() {
   const cwd = els.newSessionCwd.value.trim()
+  const backend = state.newSession.backend === 'codex' ? 'codex' : 'claude'
   if (!cwd) {
     showNewSessionError('请填写或选择一个项目目录。')
     els.newSessionCwd.focus()
@@ -2937,14 +2998,17 @@ async function createNewSession() {
   showNewSessionError('')
   try {
     await api(`/api/fs/list?path=${encodeURIComponent(cwd)}`)
-    const response = await api('/api/sessions', { method: 'POST', body: { cwd, backend: 'claude' } })
+    const response = await api('/api/sessions', { method: 'POST', body: { cwd, backend } })
     if (!response?.key) throw new Error('Anyplane 未返回会话键')
     localStorage.setItem('claude-desk.lastCwd', cwd)
+    localStorage.setItem('claude-desk.lastBackend', backend)
     state.config.models = state.config.models || ['haiku', 'sonnet', 'opus', 'fable']
+    const resolvedBackend = response.backend === 'codex' ? 'codex' : backend
+    const isCodex = resolvedBackend === 'codex'
     const session = {
       key: response.key,
-      slug: response.slug || '',
-      backend: 'claude',
+      slug: response.slug || (isCodex ? 'codex' : ''),
+      backend: resolvedBackend,
       sessionId: 'new',
       cwd,
       title: '新会话',
@@ -2963,15 +3027,25 @@ async function createNewSession() {
         activeTaskCount: 0,
         activeTasks: [],
         slashCommands: [],
-        capabilities: {
-          fileCheckpoint: true,
-          branch: true,
-          tailer: true,
-          aiTitle: true,
-          externalGate: true,
-          modelCatalog: false,
-          queries: ['get_context_usage', 'mcp_status', 'get_settings'],
-        },
+        capabilities: isCodex
+          ? {
+              fileCheckpoint: false,
+              branch: false,
+              tailer: false,
+              aiTitle: true,
+              externalGate: false,
+              modelCatalog: true,
+              queries: ['mcp_status'],
+            }
+          : {
+              fileCheckpoint: true,
+              branch: true,
+              tailer: true,
+              aiTitle: true,
+              externalGate: true,
+              modelCatalog: false,
+              queries: ['get_context_usage', 'mcp_status', 'get_settings'],
+            },
       },
     }
     state.sessions = [session, ...state.sessions.filter((item) => item.key !== session.key)]
@@ -2984,12 +3058,12 @@ async function createNewSession() {
       updateComposerState()
     }
     setTimeout(() => els.promptInput.focus(), 150)
-    showToast('新会话已就绪，输入第一条指令后启动 Claude Code')
+    showToast(`新会话已就绪，输入第一条指令后启动 ${isCodex ? 'Codex' : 'Claude Code'}`)
   } catch (error) {
     showNewSessionError(error.message || '无法在该目录新建会话')
   } finally {
     els.newSessionCreate.disabled = false
-    els.newSessionCreate.textContent = '在此目录新建会话'
+    renderNewSessionBackend()
   }
 }
 
@@ -3008,7 +3082,7 @@ const PALETTE_ICONS = {
 
 function paletteCommands() {
   const commands = [
-    { type: 'action', action: 'new', group: '命令', label: '新建 Claude Code 会话', sub: '选择工作目录并开始', icon: 'plus', color: 'linear-gradient(140deg,#df8a6b,#bd6046)', shortcut: 'Ctrl N', keywords: 'new session create 新建 会话' },
+    { type: 'action', action: 'new', group: '命令', label: '新建 AI 会话', sub: '选择 Claude Code 或 Codex 及工作目录', icon: 'plus', color: 'linear-gradient(140deg,#df8a6b,#bd6046)', shortcut: 'Ctrl N', keywords: 'new session create 新建 会话 claude codex' },
     { type: 'action', action: 'theme', group: '命令', label: state.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题', sub: '仅影响桌面端外观', icon: 'moon', plain: true, keywords: 'theme dark light 主题 明暗' },
     { type: 'action', action: 'inspector', group: '命令', label: '切换会话详情面板', sub: '上下文占用、工具轨迹与会话信息', icon: 'panel', plain: true, keywords: 'inspector panel 详情 工具' },
     { type: 'action', action: 'sidebar', group: '命令', label: '展开或收起历史侧栏', sub: '在完整列表与图标栏之间切换', icon: 'side', plain: true, shortcut: 'Ctrl B', keywords: 'sidebar history 历史 侧栏' },
@@ -3409,8 +3483,9 @@ function bindEvents() {
 
   $$('.u417-filter button', els.sidebarRoot).forEach((button) => {
     button.addEventListener('click', () => {
-      state.filter = button.dataset.sessionFilter === 'all' ? 'all' : 'claude'
-      localStorage.setItem('claude-desk.filter', state.filter)
+      const next = button.dataset.sessionFilter
+      state.filter = ['all', 'claude', 'codex'].includes(next) ? next : 'all'
+      localStorage.setItem('claude-desk.filter.v2', state.filter)
       filterSessionsFromSidebar()
     })
   })
@@ -3622,6 +3697,13 @@ function bindEvents() {
 
   els.newSessionClose.addEventListener('click', closeNewSessionModal)
   els.newSessionCancel.addEventListener('click', closeNewSessionModal)
+  els.newSessionModal.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-new-backend]')
+    if (!button) return
+    state.newSession.backend = button.dataset.newBackend === 'codex' ? 'codex' : 'claude'
+    localStorage.setItem('claude-desk.lastBackend', state.newSession.backend)
+    renderNewSessionBackend()
+  })
   els.newSessionModal.addEventListener('mousedown', (event) => {
     if (event.target === els.newSessionModal) closeNewSessionModal()
   })
@@ -3779,26 +3861,27 @@ function setBannerConnecting() {
 }
 
 async function loadBackendStatus() {
-  try {
-    const [models, backends] = await Promise.all([
-      api('/api/claude/model-names'),
-      api('/api/backends/status'),
-    ])
-    if (models?.models && typeof models.models === 'object') state.modelNames = models.models
-    if (backends && typeof backends === 'object') state.backends = backends
-    updateBackendFooter()
-    updateComposerState()
-  } catch {}
+  const [models, backends, codexModels] = await Promise.allSettled([
+    api('/api/claude/model-names'),
+    api('/api/backends/status'),
+    api('/api/codex/models'),
+  ])
+  if (models.status === 'fulfilled' && models.value?.models && typeof models.value.models === 'object') state.modelNames = models.value.models
+  if (backends.status === 'fulfilled' && backends.value && typeof backends.value === 'object') state.backends = backends.value
+  if (codexModels.status === 'fulfilled' && Array.isArray(codexModels.value?.models)) state.codexModels = codexModels.value.models
+  updateBackendFooter()
+  updateComposerState()
 }
 
 async function bootstrap(options = {}) {
   const { initial = false } = options
   setBannerConnecting()
-  const [healthResult, configResult, modelsResult, backendsResult] = await Promise.allSettled([
+  const [healthResult, configResult, modelsResult, backendsResult, codexModelsResult] = await Promise.allSettled([
     api('/__desk/health'),
     api('/api/config'),
     api('/api/claude/model-names'),
     api('/api/backends/status'),
+    api('/api/codex/models'),
   ])
   if (healthResult.status === 'fulfilled' && healthResult.value) {
     state.deskVersion = healthResult.value.deskVersion || state.deskVersion
@@ -3815,6 +3898,7 @@ async function bootstrap(options = {}) {
   state.config = { ...state.config, ...(configResult.value || {}) }
   if (modelsResult.status === 'fulfilled' && modelsResult.value?.models) state.modelNames = modelsResult.value.models
   if (backendsResult.status === 'fulfilled' && backendsResult.value) state.backends = backendsResult.value
+  if (codexModelsResult.status === 'fulfilled' && Array.isArray(codexModelsResult.value?.models)) state.codexModels = codexModelsResult.value.models
   setBackendAvailability(true)
   updateBackendFooter()
   await refreshSessions({ initial: initial && !state.activeSession })
@@ -3860,7 +3944,7 @@ async function init() {
 }
 
 window.__claudeDesk = {
-  version: '1.0.3',
+  version: '1.0.4',
   adapterFor: 'anyplane 0.3.x',
   state,
   selectSession,
