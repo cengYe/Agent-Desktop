@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process'
 const DESK_HOST = process.env.CLAUDE_DESK_HOST || '127.0.0.1'
 const DESK_PORT = Number(process.env.CLAUDE_DESK_PORT || 7481)
 const PUBLIC_DIR = resolve(import.meta.dir, 'public')
-const DESK_VERSION = '1.0.0'
+const DESK_VERSION = '1.0.1'
 const ADAPTER_FOR = 'anyplane 0.3.3'
 
 interface AnyplaneConfig {
@@ -66,10 +66,15 @@ function findAnyplaneCommand(): string | null {
     : ['anyplane']
   const known = process.platform === 'win32'
     ? [
+        join(import.meta.dir, 'node_modules', '.bin', 'anyplane.cmd'),
         join(homedir(), 'AppData', 'Roaming', 'npm', 'anyplane.cmd'),
         join(homedir(), '.bun', 'bin', 'anyplane.exe'),
       ]
-    : [join(homedir(), '.bun', 'bin', 'anyplane'), '/usr/local/bin/anyplane']
+    : [
+        join(import.meta.dir, 'node_modules', '.bin', 'anyplane'),
+        join(homedir(), '.bun', 'bin', 'anyplane'),
+        '/usr/local/bin/anyplane',
+      ]
   for (const candidate of known) if (existsSync(candidate)) return candidate
   for (const directory of (process.env.PATH || '').split(delimiter)) {
     if (!directory) continue

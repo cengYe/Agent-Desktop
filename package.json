@@ -1,6 +1,6 @@
 {
   "name": "claude-code-desk",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Desktop-first Claude Code control console with live sessions, history, tools and approvals via Anyplane.",
   "type": "module",
   "bin": {
@@ -46,6 +46,9 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "anyplane": "0.3.3"
   },
   "engines": {
     "node": ">=20.0.0",

@@ -173,7 +173,7 @@ const initialTheme = storedTheme === 'dark' || storedTheme === 'light'
   : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
 
 const state = {
-  deskVersion: '1.0.0',
+  deskVersion: '1.0.1',
   adapterFor: 'anyplane 0.3.3',
   backendReady: false,
   sessions: [],
@@ -3860,7 +3860,7 @@ async function init() {
 }
 
 window.__claudeDesk = {
-  version: '1.0.0',
+  version: '1.0.1',
   adapterFor: 'anyplane 0.3.3',
   state,
   selectSession,

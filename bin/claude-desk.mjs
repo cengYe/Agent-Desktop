@@ -29,11 +29,12 @@ const HELP = `Claude Code Desk ${PACKAGE.version}
   --anyplane-url <URL>    自定义 Anyplane 服务地址（默认读取配置或 7480）
 
 首次使用:
-  npm install -g anyplane
+  npm install -g bun
   npm install -g claude-code-desk
   claude-desk
 
-也可以先运行 claude-desk doctor 检查 Bun、Anyplane、配置文件和连接状态。`
+claude-code-desk 会随依赖安装 anyplane@0.3.3。
+也可以先运行 claude-desk doctor 检查 Bun、内置 Anyplane、配置文件和连接状态。`
 
 function findExecutable(names, knownPaths = []) {
   for (const candidate of knownPaths) {
@@ -68,11 +69,16 @@ function findBun() {
 function findAnyplane() {
   if (IS_WIN) {
     return findExecutable(['anyplane.cmd', 'anyplane.exe', 'anyplane.ps1'], [
+      join(PACKAGE_ROOT, 'node_modules', '.bin', 'anyplane.cmd'),
       join(homedir(), 'AppData', 'Roaming', 'npm', 'anyplane.cmd'),
       join(homedir(), '.bun', 'bin', 'anyplane.exe'),
     ])
   }
-  return findExecutable(['anyplane'], [join(homedir(), '.bun', 'bin', 'anyplane'), '/usr/local/bin/anyplane'])
+  return findExecutable(['anyplane'], [
+    join(PACKAGE_ROOT, 'node_modules', '.bin', 'anyplane'),
+    join(homedir(), '.bun', 'bin', 'anyplane'),
+    '/usr/local/bin/anyplane',
+  ])
 }
 
 function readAnyplaneConfig() {
@@ -124,7 +130,7 @@ async function doctor(env) {
   console.log(`Claude Code Desk ${PACKAGE.version} (adapter: anyplane 0.3.3)`)
   console.log(`  Node:      ${process.version}`)
   console.log(`  Bun:       ${bun ? `${runVersion(bun) || 'found'} (${bun})` : 'NOT FOUND — install Bun 1.4+ first'}`)
-  console.log(`  Anyplane:  ${anyplane || 'NOT FOUND — run: npm install -g anyplane'}`)
+  console.log(`  Anyplane:  ${anyplane || 'NOT FOUND — reinstall claude-code-desk or run: npm install -g anyplane'}`)
   console.log(`  Config:    ${configFile || 'not found (defaults will be used)'}`)
   console.log(`  Token:     ${token ? 'configured (hidden)' : 'not configured'}`)
 
