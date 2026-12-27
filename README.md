@@ -81,7 +81,7 @@ claude-desk doctor
 ### 从源码运行
 
 ```powershell
-cd D:\Users\Administrator\Downloads\claude-code-desk
+cd D:\workspace\claude-code-desk
 bun run server.ts
 ```
 
