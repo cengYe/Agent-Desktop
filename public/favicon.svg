@@ -1,10 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
+    <clipPath id="tile"><rect width="64" height="64" rx="16"/></clipPath>
     <linearGradient id="bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse"><stop stop-color="#2dd4bf"/><stop offset="0.55" stop-color="#14b8a6"/><stop offset="1" stop-color="#0f766e"/></linearGradient>
     <radialGradient id="shine" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(18 12) rotate(48) scale(46)"><stop stop-color="#fff" stop-opacity=".28"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
   </defs>
   <rect width="64" height="64" rx="16" fill="url(#bg)"/><rect width="64" height="64" rx="16" fill="url(#shine)"/>
-  <path d="M41.00 1.00Q43.73 19.27 62.00 22.00Q43.73 24.73 41.00 43.00Q38.27 24.73 20.00 22.00Q38.27 19.27 41.00 1.00Z" fill="#fde047"/>
-  <path d="M13.5 25 23 33 13.5 41" fill="none" stroke="#ffffff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M27 41h10.5" fill="none" stroke="#ffffff" stroke-width="5.2" stroke-linecap="round"/>
+  <g clip-path="url(#tile)"><path d="M41.00 -20.00Q46.46 16.54 83.00 22.00Q46.46 27.46 41.00 64.00Q35.54 27.46 -1.00 22.00Q35.54 16.54 41.00 -20.00Z" fill="#fde047"/><path d="M15 27 25 36 15 45" fill="none" stroke="#0b3b3a" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M29 45h11" fill="none" stroke="#0b3b3a" stroke-width="5.4" stroke-linecap="round"/></g>
 </svg>
