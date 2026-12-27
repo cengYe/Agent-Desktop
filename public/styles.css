@@ -849,6 +849,9 @@ button:disabled { cursor: not-allowed; }
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  container-type: inline-size;
+  --conversation-max: clamp(900px, 90cqw, 2400px);
+  --conversation-gutter: clamp(22px, 2.5cqw, 38px);
 }
 .conversation-shell::before {
   content: "";
@@ -871,10 +874,10 @@ button:disabled { cursor: not-allowed; }
   overscroll-behavior: contain;
 }
 .messages-inner {
-  width: min(100%, 920px);
+  width: min(100%, var(--conversation-max));
   min-height: 100%;
   margin: 0 auto;
-  padding: 18px 30px 32px;
+  padding: 18px var(--conversation-gutter) 32px;
 }
 .history-top {
   display: flex;
@@ -933,7 +936,7 @@ button:disabled { cursor: not-allowed; }
 }
 .msg-user-card {
   position: relative;
-  width: min(100%, 710px);
+  width: min(100%, clamp(620px, 78cqw, 1180px));
   padding: 13px 16px 12px 18px;
   border-radius: 16px 16px 5px 16px;
   background: var(--surface);
@@ -1330,7 +1333,7 @@ button:disabled { cursor: not-allowed; }
 .u455.approval-card .u455-c {
   position: relative;
   width: 100%;
-  max-width: 720px;
+  max-width: var(--conversation-max);
   border-radius: 18px;
   overflow: hidden;
   background: var(--surface);
@@ -1430,7 +1433,7 @@ button:disabled { cursor: not-allowed; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  max-width: 650px;
+  max-width: clamp(650px, 74cqw, 1120px);
   margin: clamp(36px, 8vh, 92px) auto 0;
   padding: 0 16px 32px;
   text-align: center;
@@ -1515,7 +1518,7 @@ button:disabled { cursor: not-allowed; }
   position: relative;
   z-index: 18;
   flex: none;
-  padding: 7px 25px 12px;
+  padding: 7px var(--conversation-gutter) 12px;
   background: linear-gradient(to top, var(--canvas) 72%, transparent);
 }
 .composer-wrap::before {
@@ -1530,7 +1533,7 @@ button:disabled { cursor: not-allowed; }
 }
 .u452.app-composer {
   position: relative;
-  width: min(100%, 860px);
+  width: min(100%, var(--conversation-max));
   height: auto;
   margin: 0 auto;
   padding: 0;
@@ -1722,7 +1725,7 @@ button:disabled { cursor: not-allowed; }
 .composer-menu button[aria-selected="true"] { box-shadow: inset 3px 0 0 var(--accent); }
 .composer-menu button b { font-size: 12px; font-weight: 650; }
 .composer-menu button small { font-size: 10px; color: var(--ink-3); }
-.composer-footnote { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: min(100%, 860px); margin: 7px auto 0; padding: 0 7px; color: var(--ink-3); font-size: 9.5px; }
+.composer-footnote { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: min(100%, var(--conversation-max)); margin: 7px auto 0; padding: 0 7px; color: var(--ink-3); font-size: 9.5px; }
 .composer-footnote > span { display: inline-flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .foot-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--mint); }
 

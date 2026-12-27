@@ -1,6 +1,6 @@
 # Anyplane compatibility
 
-Claude Desk `1.0.2` is adapted to the Anyplane `0.3.x` HTTP and WebSocket surface. The npm dependency is `anyplane: ^0.3.3`, so compatible `0.3.x` patch releases are installed automatically while breaking minor/major releases such as `0.4.0` wait for an explicit adapter review. The bundled CLI is preferred, with a system-wide Anyplane as fallback. Claude Desk does not patch Anyplane or write its config.
+Claude Desk `1.0.3` is adapted to the Anyplane `0.3.x` HTTP and WebSocket surface. The npm dependency is `anyplane: ^0.3.3`, so compatible `0.3.x` patch releases are installed automatically while breaking minor/major releases such as `0.4.0` wait for an explicit adapter review. The bundled CLI is preferred, with a system-wide Anyplane as fallback. Claude Desk does not patch Anyplane or write its config.
 
 ## Shared backend
 

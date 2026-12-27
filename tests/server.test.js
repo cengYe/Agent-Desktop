@@ -112,6 +112,11 @@ describe('standalone desktop proxy', () => {
     expect(response.status).toBe(200)
     expect(html).toContain('Claude Desk')
     expect(response.headers.get('content-security-policy')).toContain("object-src 'none'")
+    expect(response.headers.get('cache-control')).toBe('no-cache')
+
+    const styles = await fetch(`${BASE}/styles.css`)
+    expect(styles.status).toBe(200)
+    expect(styles.headers.get('cache-control')).toBe('no-cache')
 
     const traversal = await fetch(`${BASE}/%2e%2e/server.ts`)
     const traversalBody = await traversal.text()

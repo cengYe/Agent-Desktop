@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process'
 const DESK_HOST = process.env.CLAUDE_DESK_HOST || '127.0.0.1'
 const DESK_PORT = Number(process.env.CLAUDE_DESK_PORT || 7481)
 const PUBLIC_DIR = resolve(import.meta.dir, 'public')
-const DESK_VERSION = '1.0.2'
+const DESK_VERSION = '1.0.3'
 const ADAPTER_FOR = 'anyplane 0.3.x'
 
 interface AnyplaneConfig {
@@ -211,7 +211,7 @@ function staticResponse(url: URL): Response {
   const data = readFileSync(target)
   const headers = new Headers({
     'content-type': MIME[extname(target).toLowerCase()] || 'application/octet-stream',
-    'cache-control': target.endsWith('index.html') ? 'no-cache' : 'public, max-age=300',
+    'cache-control': 'no-cache',
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
   })
