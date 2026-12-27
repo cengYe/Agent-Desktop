@@ -3626,11 +3626,20 @@ function bindEvents() {
   els.attachBtn.addEventListener('click', () => els.imageInput.click())
   els.imageInput.addEventListener('change', () => void addImageFiles(els.imageInput.files))
   els.promptInput.addEventListener('paste', (event) => {
-    const items = Array.from(event.clipboardData?.items || [])
-    const files = items
-      .filter((item) => item.kind === 'file' && String(item.type || '').startsWith('image/'))
-      .map((item) => item.getAsFile())
-      .filter(Boolean)
+    const data = event.clipboardData
+    if (!data) return
+    const files = []
+    for (const item of Array.from(data.items || [])) {
+      if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+        const file = item.getAsFile()
+        if (file) files.push(file)
+      }
+    }
+    if (!files.length) {
+      for (const file of Array.from(data.files || [])) {
+        if (file && String(file.type || '').startsWith('image/')) files.push(file)
+      }
+    }
     if (!files.length) return
     event.preventDefault()
     void addImageFiles(files)
