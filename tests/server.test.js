@@ -82,7 +82,7 @@ describe('standalone desktop proxy', () => {
   test('reports health and adapter version without exposing the token', async () => {
     const health = await waitForHealth()
     expect(health.ok).toBe(true)
-    expect(health.adapterFor).toBe('anyplane 0.3.3')
+    expect(health.adapterFor).toBe('anyplane 0.3.x')
     expect(JSON.stringify(health)).not.toContain(AUTH_TOKEN)
   })
 

@@ -30,14 +30,14 @@ Claude Desk 是一个面向桌面宽屏的 Claude Code 图形操作台。它把�
 
 ```powershell
 npm install -g bun
-npm install -g https://github.com/cengYe/claude-code-desk/releases/download/v1.0.1/claude-code-desk-1.0.1.tgz
+npm install -g https://github.com/cengYe/claude-code-desk/releases/download/v1.0.2/claude-code-desk-1.0.2.tgz
 claude-desk doctor
 claude-desk
 ```
 
-`claude-code-desk` 会通过 npm 依赖自动安装 `anyplane@0.3.3`，伙伴不需要额外执行 `npm install -g anyplane`。`claude-desk` 默认会在 `127.0.0.1:7481` 启动服务，优先用 Edge 的独立应用窗口打开桌面界面，然后自动复用或启动包内 Anyplane。关闭终端中的命令或按 `Ctrl+C` 即可停止桌面端服务。
+`claude-code-desk` 会通过 npm 依赖自动安装 `anyplane@^0.3.3`（当前兼容范围 `0.3.x`），伙伴不需要额外执行 `npm install -g anyplane`。`claude-desk` 默认会在 `127.0.0.1:7481` 启动服务，优先用 Edge 的独立应用窗口打开桌面界面，然后自动复用或启动包内 Anyplane。关闭终端中的命令或按 `Ctrl+C` 即可停止桌面端服务。
 
-上面的命令使用 npm 直接安装 GitHub Release 中的正式 tarball，并生成全局 `claude-desk` 命令，不需要伙伴手动克隆仓库或单独安装 Anyplane。升级版本时，把 URL 中的 `v1.0.1` 和文件名替换为新版本号即可。
+上面的命令使用 npm 直接安装 GitHub Release 中的正式 tarball，并生成全局 `claude-desk` 命令，不需要伙伴手动克隆仓库或单独安装 Anyplane。升级版本时，把 URL 中的 `v1.0.2` 和文件名替换为新版本号即可。
 
 等 npm Registry 正式发布后，也可以改用更短的命令：
 
@@ -46,6 +46,20 @@ npm install -g claude-code-desk
 claude-desk doctor
 claude-desk
 ```
+
+发布到 npm Registry 后，已有安装可以用下面的命令持续更新 Claude Desk：
+
+```powershell
+npm update -g claude-code-desk
+claude-desk doctor
+```
+
+### 持续迭代与依赖策略
+
+- Claude Desk 自身按 SemVer 持续发布，修复和适配会进入新的 `1.x` 版本。
+- npm 依赖使用 `anyplane: ^0.3.3`：安装时自动获得兼容的 `0.3.x` 补丁，不自动跨入可能改变协议的 `0.4.0`。
+- Anyplane 出现新的 `0.4.x` 或更大版本时，先更新 Claude Desk 的接口适配、运行完整测试，再发布新的 Claude Desk 版本并放宽依赖范围。
+- 仓库启用 Dependabot 检查 Anyplane 与 GitHub Actions 更新；`claude-desk doctor` 会显示当前使用的 Anyplane 路径与版本。
 
 常用参数：
 

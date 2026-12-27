@@ -33,7 +33,7 @@ const HELP = `Claude Code Desk ${PACKAGE.version}
   npm install -g claude-code-desk
   claude-desk
 
-claude-code-desk 会随依赖安装 anyplane@0.3.3。
+claude-code-desk 会随依赖安装 anyplane ^0.3.3（0.3.x）。
 也可以先运行 claude-desk doctor 检查 Bun、内置 Anyplane、配置文件和连接状态。`
 
 function findExecutable(names, knownPaths = []) {
@@ -127,10 +127,18 @@ async function doctor(env) {
   const backendUrl = (env.ANYPLANE_URL || `http://127.0.0.1:${config.port || 7480}`).replace(/\/+$/, '')
   const headers = token ? { authorization: `Bearer ${token}` } : {}
 
-  console.log(`Claude Code Desk ${PACKAGE.version} (adapter: anyplane 0.3.3)`)
+  console.log(`Claude Code Desk ${PACKAGE.version} (adapter: anyplane 0.3.x)`)
   console.log(`  Node:      ${process.version}`)
   console.log(`  Bun:       ${bun ? `${runVersion(bun) || 'found'} (${bun})` : 'NOT FOUND — install Bun 1.4+ first'}`)
-  console.log(`  Anyplane:  ${anyplane || 'NOT FOUND — reinstall claude-code-desk or run: npm install -g anyplane'}`)
+  let anyplaneVersion = ''
+  const bundledPackage = join(PACKAGE_ROOT, 'node_modules', 'anyplane', 'package.json')
+  if (anyplane && existsSync(bundledPackage)) {
+    try {
+      anyplaneVersion = `v${JSON.parse(readFileSync(bundledPackage, 'utf8')).version}`
+    } catch {}
+  }
+  if (!anyplaneVersion && anyplane) anyplaneVersion = runVersion(anyplane) || ''
+  console.log(`  Anyplane:  ${anyplane ? `${anyplaneVersion ? `${anyplaneVersion} ` : ''}(${anyplane})` : 'NOT FOUND — reinstall claude-code-desk or run: npm install -g anyplane'}`)
   console.log(`  Config:    ${configFile || 'not found (defaults will be used)'}`)
   console.log(`  Token:     ${token ? 'configured (hidden)' : 'not configured'}`)
 

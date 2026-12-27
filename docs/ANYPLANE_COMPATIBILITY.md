@@ -1,6 +1,6 @@
 # Anyplane compatibility
 
-Claude Desk `1.0.1` is adapted to the local Anyplane `0.3.3` HTTP and WebSocket surface. The npm package installs `anyplane@0.3.3` as a dependency and prefers that bundled CLI, with a system-wide Anyplane as fallback. It does not patch Anyplane or write its config.
+Claude Desk `1.0.2` is adapted to the Anyplane `0.3.x` HTTP and WebSocket surface. The npm dependency is `anyplane: ^0.3.3`, so compatible `0.3.x` patch releases are installed automatically while breaking minor/major releases such as `0.4.0` wait for an explicit adapter review. The bundled CLI is preferred, with a system-wide Anyplane as fallback. Claude Desk does not patch Anyplane or write its config.
 
 ## Shared backend
 
@@ -53,6 +53,8 @@ Anyplane to desktop:
 - `error`, `query_result`, side-question events
 
 ## Upgrade check
+
+Claude Desk follows SemVer for its own releases. Install the latest package with `npm update -g claude-code-desk` once the package is published to the npm Registry, or install the newest GitHub Release tarball. Dependabot opens npm dependency PRs, and releases should run the checks below before widening the Anyplane range.
 
 After upgrading Anyplane:
 
