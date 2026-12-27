@@ -6,7 +6,7 @@
   </defs>
   <rect width="64" height="64" rx="16" fill="url(#bg)"/><rect width="64" height="64" rx="16" fill="url(#shine)"/>
   <g clip-path="url(#tile)">
-    <path d="M45.50 -12.50Q49.59 14.91 77.00 19.00Q49.59 23.09 45.50 50.50Q41.41 23.09 14.00 19.00Q41.41 14.91 45.50 -12.50Z" fill="#fde047"/>
+    <path d="M45.00 -4.00Q48.12 16.88 69.00 20.00Q48.12 23.12 45.00 44.00Q41.88 23.12 21.00 20.00Q41.88 16.88 45.00 -4.00Z" fill="#fde047"/>
     <path d="M15 27 25 36 15 45" fill="none" stroke="#0b3b3a" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M29 45h11" fill="none" stroke="#0b3b3a" stroke-width="5.4" stroke-linecap="round"/>
   </g>
