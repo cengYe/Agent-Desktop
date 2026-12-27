@@ -37,6 +37,13 @@ if (-not (Test-AgentDesktop)) {
   }
 }
 
+try {
+  $health = Invoke-RestMethod -Uri "$baseUrl/__desk/health" -TimeoutSec 2
+  if ($health -and -not $health.backendReady) {
+    Write-Host '[warn] Anyplane (7480) is not ready yet. Agent-Desktop keeps trying to start it; check the Anyplane installation if the page shows disconnected.' -ForegroundColor Yellow
+  }
+} catch {}
+
 $appUrl = "$baseUrl/"
 $edgeCandidates = @(
   "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",

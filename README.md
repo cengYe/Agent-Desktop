@@ -75,10 +75,10 @@ agent-desktop doctor
 仓库自带两个通用批处理，源码目录和 npm 全局安装的电脑都可以直接双击使用：
 
 1. `启动 Agent-Desktop.bat`
-   - 在 Agent-Desktop 目录里：用 Bun 在后台启动服务（写入 `.desk-server.pid`），并打开 Edge 独立窗口 / 默认浏览器；如果 7481 已在运行则只打开窗口
-   - 在其他任意位置（或只做了 `npm install -g` 的电脑）：自动调用全局 `agent-desktop` 命令；保持窗口打开即可，按 `Ctrl+C` 或关闭窗口停止
+   - 在 Agent-Desktop 目录里：用 Bun 在后台启动服务（写入 `.desk-server.pid`），并打开 Edge 独立窗口 / 默认浏览器；如果 7481 已在运行则只打开窗口；Anyplane（7480）未运行时由服务自动拉起
+   - 在其他任意位置（或只做了 `npm install -g` 的电脑）：自动调用全局 `agent-desktop` 命令；保持窗口打开即可，按 `Ctrl+C` 或关闭窗口停止（服务自己拉起的 Anyplane 也会一并停止）
    - 需要已安装 Bun 1.4+；在源码目录使用时需先执行一次 `npm install`（安装 anyplane 依赖）
-2. `停止 Agent-Desktop.bat`：结束 7481 端口上的 Agent-Desktop 服务（并清理同目录 `.desk-server.pid`），不影响 Anyplane（7480）
+2. `停止 Agent-Desktop.bat`：结束 7481 与 7480 端口上的服务（Agent-Desktop 和 Anyplane 都停止），清理同目录 `.desk-server.pid`，并移除 `AnyPlane-Watchdog` 巡检任务（若存在）
 
 ### 从源码运行
 

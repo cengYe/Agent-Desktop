@@ -8,7 +8,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, extname, join, normalize, resolve, sep } from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 
 const DESK_HOST = process.env.AGENT_DESKTOP_HOST || '127.0.0.1'
 const DESK_PORT = Number(process.env.AGENT_DESKTOP_PORT || 7481)
@@ -86,6 +86,8 @@ function findAnyplaneCommand(): string | null {
   return null
 }
 
+let autostartedAnyplanePid: number | null = null
+
 /** Start the original Anyplane CLI only when no service is already reachable. */
 function startAnyplaneIfNeeded(): boolean {
   if (process.env.AGENT_DESKTOP_NO_AUTOSTART === '1') return false
@@ -101,11 +103,26 @@ function startAnyplaneIfNeeded(): boolean {
       env: { ...process.env, ANYPLANE_NO_OPEN: '1' },
     })
     child.unref()
+    autostartedAnyplanePid = child.pid ?? null
     return true
   } catch (error) {
     console.warn('[agent-desktop] Anyplane autostart skipped:', error instanceof Error ? error.message : error)
     return false
   }
+}
+
+/** Stop Anyplane on exit only when this server started it itself. */
+function stopAutostartedAnyplane(): void {
+  const pid = autostartedAnyplanePid
+  autostartedAnyplanePid = null
+  if (!pid) return
+  try {
+    if (process.platform === 'win32') {
+      spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    } else {
+      process.kill(pid, 'SIGTERM')
+    }
+  } catch {}
 }
 
 async function waitForBackend(timeoutMs = 15_000): Promise<boolean> {
@@ -345,6 +362,7 @@ if (process.env.AGENT_DESKTOP_OPEN === '1' && !process.argv.includes('--no-open'
 }
 
 function shutdown(): void {
+  stopAutostartedAnyplane()
   try {
     server.stop(true)
   } catch {}
