@@ -290,10 +290,12 @@ button:disabled { cursor: not-allowed; }
   height: 34px;
   flex: none;
   border-radius: 11px;
-  background: var(--grad);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2), 0 8px 18px -10px rgba(224, 140, 110, 0.72);
+  background: linear-gradient(135deg, #4f7cff, #6c5ce7 55%, #9b5cf6);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22), 0 8px 18px -10px rgba(108, 92, 231, 0.78);
 }
 .u417-mk svg { width: 21px; height: 21px; fill: none; stroke: #fff; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.u417-mk svg .mk-accent { stroke: #ffd166; }
+.u417-mk svg .mk-spark { fill: #ffd166; stroke: none; }
 .u417-brand { min-width: 0; display: flex; flex-direction: column; }
 .u417-brand b { font-family: var(--font-display); font-size: 16px; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; color: var(--sidebar-ink); }
 .u417-brand small { margin-top: 2px; font-family: var(--font-mono); font-size: 9px; font-weight: 600; letter-spacing: 0.13em; text-transform: uppercase; color: var(--sidebar-ink-3); }
@@ -1448,11 +1450,13 @@ button:disabled { cursor: not-allowed; }
   height: 58px;
   margin-bottom: 19px;
   border-radius: 18px;
-  background: var(--ink);
-  color: var(--surface);
-  box-shadow: 0 18px 38px -20px var(--shadow-strong), 0 0 0 1px var(--line-2);
+  background: linear-gradient(135deg, #4f7cff, #6c5ce7 55%, #9b5cf6);
+  color: #fff;
+  box-shadow: 0 18px 38px -20px rgba(108, 92, 231, 0.7), 0 0 0 1px var(--line-2);
 }
 .empty-mark svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.empty-mark svg .mk-accent { stroke: #ffd166; }
+.empty-mark svg .mk-spark { fill: #ffd166; stroke: none; }
 .session-empty h1 { margin: 8px 0 8px; font-family: var(--font-display); font-size: clamp(28px, 3.5vw, 39px); font-weight: 700; line-height: 1.15; letter-spacing: -0.035em; color: var(--ink); }
 .session-empty > p { max-width: 520px; margin: 0; color: var(--ink-2); font-size: 13.5px; line-height: 1.7; }
 .empty-actions { display: flex; align-items: center; gap: 9px; margin-top: 22px; }
