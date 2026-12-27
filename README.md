@@ -70,18 +70,20 @@ agent-desktop --host 127.0.0.1 --anyplane-url http://127.0.0.1:7480
 agent-desktop doctor
 ```
 
-### Windows 一键启动器
+### Windows 双击启动器
 
-前提是当前电脑已安装 Bun 1.4+ 和 Anyplane。也可以直接双击：
+仓库自带两个通用批处理，源码目录和 npm 全局安装的电脑都可以直接双击使用：
 
-1. `启动 Agent-Desktop.cmd`
-2. 等待独立窗口打开；关闭窗口即可退出界面。
-3. 如果桌面服务由启动脚本放到后台运行，可运行 `停止 Agent-Desktop.cmd` 停止它。
+1. `启动 Agent-Desktop.bat`
+   - 在 Agent-Desktop 目录里：用 Bun 在后台启动服务（写入 `.desk-server.pid`），并打开 Edge 独立窗口 / 默认浏览器；如果 7481 已在运行则只打开窗口
+   - 在其他任意位置（或只做了 `npm install -g` 的电脑）：自动调用全局 `agent-desktop` 命令；保持窗口打开即可，按 `Ctrl+C` 或关闭窗口停止
+   - 需要已安装 Bun 1.4+；在源码目录使用时需先执行一次 `npm install`（安装 anyplane 依赖）
+2. `停止 Agent-Desktop.bat`：结束 7481 端口上的 Agent-Desktop 服务（并清理同目录 `.desk-server.pid`），不影响 Anyplane（7480）
 
 ### 从源码运行
 
 ```powershell
-cd D:\workspace\agent-desktop
+cd Agent-Desktop
 bun run server.ts
 ```
 

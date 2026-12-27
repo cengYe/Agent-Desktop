@@ -16,8 +16,8 @@
     "docs",
     "start-desktop.ps1",
     "stop-desktop.ps1",
-    "启动 Agent-Desktop.cmd",
-    "停止 Agent-Desktop.cmd"
+    "启动 Agent-Desktop.bat",
+    "停止 Agent-Desktop.bat"
   ],
   "scripts": {
     "start": "bun run server.ts",
