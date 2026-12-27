@@ -9,7 +9,7 @@
  * Lucian UX/UI Prompt #429 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#429
  */
 
-/* Theme tokens: Lucian tokens mapped onto Claude Desk's warm desktop palette. */
+/* Theme tokens: Lucian tokens mapped onto Agent-Desktop's warm desktop palette. */
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
@@ -2244,7 +2244,7 @@ button:disabled { cursor: not-allowed; }
 @media (max-width: 520px) {
   .topbar-title { max-width: 36vw; }
   .topbar-meta .branch-pill, #branchSep, #sessionCwd { display: none; }
-  .topbar-meta::after { content: "Claude / Codex · Anyplane 同步"; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 9px; }
+  .topbar-meta::after { content: "CCode / Codex · Anyplane 同步"; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 9px; }
   .assistant-avatar { width: 27px; height: 27px; border-radius: 9px; }
   .msg-row { gap: 10px; }
   .msg-user-card { padding: 12px 13px 11px 16px; }

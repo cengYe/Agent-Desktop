@@ -1,10 +1,10 @@
 {
-  "name": "claude-code-desk",
+  "name": "agent-desktop",
   "version": "1.0.4",
-  "description": "Desktop-first Claude Code control console with live sessions, history, tools and approvals via Anyplane.",
+  "description": "Desktop-first CCode control console with live sessions, history, tools and approvals via Anyplane.",
   "type": "module",
   "bin": {
-    "claude-desk": "./bin/claude-desk.mjs"
+    "agent-desktop": "./bin/agent-desktop.mjs"
   },
   "files": [
     "bin",
@@ -16,19 +16,19 @@
     "docs",
     "start-desktop.ps1",
     "stop-desktop.ps1",
-    "启动 Claude Desk.cmd",
-    "停止 Claude Desk.cmd"
+    "启动 Agent-Desktop.cmd",
+    "停止 Agent-Desktop.cmd"
   ],
   "scripts": {
     "start": "bun run server.ts",
     "dev": "bun run --hot server.ts",
     "test": "bun test",
     "prepack": "bun test",
-    "doctor": "node bin/claude-desk.mjs doctor"
+    "doctor": "node bin/agent-desktop.mjs doctor"
   },
   "keywords": [
-    "claude-code",
-    "claude",
+    "ccode",
+    "agent-desktop",
     "anyplane",
     "desktop",
     "webui",
@@ -38,11 +38,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cengYe/claude-code-desk.git"
+    "url": "git+https://github.com/cengYe/Agent-Desktop.git"
   },
-  "homepage": "https://github.com/cengYe/claude-code-desk#readme",
+  "homepage": "https://github.com/cengYe/Agent-Desktop#readme",
   "bugs": {
-    "url": "https://github.com/cengYe/claude-code-desk/issues"
+    "url": "https://github.com/cengYe/Agent-Desktop/issues"
   },
   "publishConfig": {
     "access": "public"

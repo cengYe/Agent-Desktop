@@ -49,7 +49,7 @@ describe('tool formatting', () => {
     expect(command).toBe('Get-ChildItem -Force')
   })
 
-  test('summarizes common Claude Code tools', () => {
+  test('summarizes common CCode tools', () => {
     expect(summarizeTool('Bash', { command: 'git status --short' })).toBe('git status --short')
     expect(summarizeTool('Read', { file_path: 'src/index.ts' })).toBe('src/index.ts')
     expect(summarizeTool('Agent', { description: 'Inspect tests' })).toBe('Inspect tests')
@@ -148,8 +148,8 @@ describe('session grouping and approvals', () => {
     expect(filterSessions(combined, 'codex', '').map((item) => item.key)).toEqual(['c'])
   })
 
-  test('describes idle Claude and Codex sessions with the right backend name', () => {
-    expect(statusDescription({ backend: 'claude', managed: {} }, { spawned: true }, true)).toEqual({ key: 'idle', label: 'Claude 空闲' })
+  test('describes idle CCode and Codex sessions with the right backend name', () => {
+    expect(statusDescription({ backend: 'claude', managed: {} }, { spawned: true }, true)).toEqual({ key: 'idle', label: 'CCode 空闲' })
     expect(statusDescription({ backend: 'codex', managed: {} }, { spawned: true }, true)).toEqual({ key: 'idle', label: 'Codex 空闲' })
   })
 

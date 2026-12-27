@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** npm CLI for Claude Code Desk. Keeps the npm entry compatible with Node while running the server on Bun. */
+/** npm CLI for Agent-Desktop. Keeps the npm entry compatible with Node while running the server on Bun. */
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
@@ -12,29 +12,29 @@ const SERVER_ENTRY = join(PACKAGE_ROOT, 'server.ts')
 const PACKAGE = JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8'))
 const IS_WIN = process.platform === 'win32'
 
-const HELP = `Claude Code Desk ${PACKAGE.version}
+const HELP = `Agent-Desktop ${PACKAGE.version}
 
-桌面优先的 Claude Code 图形操作台，复用本机 Anyplane 的会话与 Claude Code 运行能力。
+桌面优先的 CCode 图形操作台，复用本机 Anyplane 的会话与 CCode 运行能力。
 
 用法:
-  claude-desk [选项]
-  claude-desk doctor
-  claude-desk --version
-  claude-desk --help
+  agent-desktop [选项]
+  agent-desktop doctor
+  agent-desktop --version
+  agent-desktop --help
 
 选项:
   --no-open              只启动服务，不自动打开桌面窗口
-  -p, --port <端口>       Claude Desk 监听端口（默认 7481）
+  -p, --port <端口>       Agent-Desktop 监听端口（默认 7481）
   --host <地址>           监听地址（默认 127.0.0.1，仅本机）
   --anyplane-url <URL>    自定义 Anyplane 服务地址（默认读取配置或 7480）
 
 首次使用:
   npm install -g bun
-  npm install -g claude-code-desk
-  claude-desk
+  npm install -g agent-desktop
+  agent-desktop
 
-claude-code-desk 会随依赖安装 anyplane ^0.3.3（0.3.x）。
-也可以先运行 claude-desk doctor 检查 Bun、内置 Anyplane、配置文件和连接状态。`
+agent-desktop 会随依赖安装 anyplane ^0.3.3（0.3.x）。
+也可以先运行 agent-desktop doctor 检查 Bun、内置 Anyplane、配置文件和连接状态。`
 
 function findExecutable(names, knownPaths = []) {
   for (const candidate of knownPaths) {
@@ -123,11 +123,11 @@ async function doctor(env) {
   const anyplane = findAnyplane()
   const { file: configFile, config } = readAnyplaneConfig()
   const token = env.ANYPLANE_TOKEN || config.authToken || ''
-  const port = Number(env.CLAUDE_DESK_PORT || 7481)
+  const port = Number(env.AGENT_DESKTOP_PORT || 7481)
   const backendUrl = (env.ANYPLANE_URL || `http://127.0.0.1:${config.port || 7480}`).replace(/\/+$/, '')
   const headers = token ? { authorization: `Bearer ${token}` } : {}
 
-  console.log(`Claude Code Desk ${PACKAGE.version} (adapter: anyplane 0.3.x)`)
+  console.log(`Agent-Desktop ${PACKAGE.version} (adapter: anyplane 0.3.x)`)
   console.log(`  Node:      ${process.version}`)
   console.log(`  Bun:       ${bun ? `${runVersion(bun) || 'found'} (${bun})` : 'NOT FOUND — install Bun 1.4+ first'}`)
   let anyplaneVersion = ''
@@ -138,7 +138,7 @@ async function doctor(env) {
     } catch {}
   }
   if (!anyplaneVersion && anyplane) anyplaneVersion = runVersion(anyplane) || ''
-  console.log(`  Anyplane:  ${anyplane ? `${anyplaneVersion ? `${anyplaneVersion} ` : ''}(${anyplane})` : 'NOT FOUND — reinstall claude-code-desk or run: npm install -g anyplane'}`)
+  console.log(`  Anyplane:  ${anyplane ? `${anyplaneVersion ? `${anyplaneVersion} ` : ''}(${anyplane})` : 'NOT FOUND — reinstall agent-desktop or run: npm install -g anyplane'}`)
   console.log(`  Config:    ${configFile || 'not found (defaults will be used)'}`)
   console.log(`  Token:     ${token ? 'configured (hidden)' : 'not configured'}`)
 
@@ -157,7 +157,7 @@ async function doctor(env) {
 function parseLaunchArgs(rawArgs, baseEnv) {
   const env = { ...baseEnv }
   const serverArgs = []
-  let noOpen = env.CLAUDE_DESK_OPEN === '0'
+  let noOpen = env.AGENT_DESKTOP_OPEN === '0'
 
   for (let index = 0; index < rawArgs.length; index += 1) {
     const arg = rawArgs[index]
@@ -167,12 +167,12 @@ function parseLaunchArgs(rawArgs, baseEnv) {
     } else if (arg === '--port' || arg === '-p') {
       const value = rawArgs[index + 1]
       if (!value) throw new Error('缺少 --port 参数值')
-      env.CLAUDE_DESK_PORT = value
+      env.AGENT_DESKTOP_PORT = value
       index += 1
     } else if (arg === '--host') {
       const value = rawArgs[index + 1]
       if (!value) throw new Error('缺少 --host 参数值')
-      env.CLAUDE_DESK_HOST = value
+      env.AGENT_DESKTOP_HOST = value
       index += 1
     } else if (arg === '--anyplane-url') {
       const value = rawArgs[index + 1]
@@ -184,9 +184,9 @@ function parseLaunchArgs(rawArgs, baseEnv) {
     }
   }
 
-  env.CLAUDE_DESK_OPEN = noOpen ? '0' : '1'
-  if (!env.CLAUDE_DESK_PORT) env.CLAUDE_DESK_PORT = '7481'
-  if (!env.CLAUDE_DESK_HOST) env.CLAUDE_DESK_HOST = '127.0.0.1'
+  env.AGENT_DESKTOP_OPEN = noOpen ? '0' : '1'
+  if (!env.AGENT_DESKTOP_PORT) env.AGENT_DESKTOP_PORT = '7481'
+  if (!env.AGENT_DESKTOP_HOST) env.AGENT_DESKTOP_HOST = '127.0.0.1'
   return { env, serverArgs }
 }
 
@@ -209,7 +209,7 @@ async function main() {
   try {
     launch = parseLaunchArgs(args, process.env)
   } catch (error) {
-    console.error(`claude-desk: ${error.message}\n\n${HELP}`)
+    console.error(`agent-desktop: ${error.message}\n\n${HELP}`)
     process.exitCode = 1
     return
   }
@@ -223,9 +223,9 @@ async function main() {
   const bun = findBun()
   if (!bun) {
     console.error([
-      'Claude Code Desk 需要 Bun 1.4+，但当前没有找到 Bun。',
+      'Agent-Desktop 需要 Bun 1.4+，但当前没有找到 Bun。',
       '',
-      '请任选一种方式安装后重新运行 claude-desk：',
+      '请任选一种方式安装后重新运行 agent-desktop：',
       '  npm install -g bun',
       IS_WIN ? '  powershell -c "irm bun.sh/install.ps1 | iex"' : '  curl -fsSL https://bun.sh/install | bash',
     ].join('\n'))
@@ -247,7 +247,7 @@ async function main() {
   })
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => {})
   child.on('error', (error) => {
-    console.error(`claude-desk: 无法启动 Bun: ${error.message}`)
+    console.error(`agent-desktop: 无法启动 Bun: ${error.message}`)
     process.exit(1)
   })
   child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)))

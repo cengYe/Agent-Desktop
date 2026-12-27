@@ -1,11 +1,11 @@
 $ErrorActionPreference = 'Stop'
 
 $root = $PSScriptRoot
-$port = if ($env:CLAUDE_DESK_PORT) { [int]$env:CLAUDE_DESK_PORT } else { 7481 }
+$port = if ($env:AGENT_DESKTOP_PORT) { [int]$env:AGENT_DESKTOP_PORT } else { 7481 }
 $baseUrl = "http://127.0.0.1:$port"
 $pidFile = Join-Path $root '.desk-server.pid'
 
-function Test-ClaudeDesk {
+function Test-AgentDesktop {
   try {
     $health = Invoke-RestMethod -Uri "$baseUrl/__desk/health" -TimeoutSec 2
     return $health.ok -eq $true
@@ -14,7 +14,7 @@ function Test-ClaudeDesk {
   }
 }
 
-if (-not (Test-ClaudeDesk)) {
+if (-not (Test-AgentDesktop)) {
   $bunCommand = Get-Command bun -ErrorAction SilentlyContinue
   $bun = if ($bunCommand) { $bunCommand.Source } else { Join-Path $env:USERPROFILE '.bun\bin\bun.exe' }
   if (-not $bun -or -not (Test-Path -LiteralPath $bun)) {
@@ -27,13 +27,13 @@ if (-not (Test-ClaudeDesk)) {
   $ready = $false
   for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 300
-    if (Test-ClaudeDesk) {
+    if (Test-AgentDesktop) {
       $ready = $true
       break
     }
   }
   if (-not $ready) {
-    throw 'Claude Desk server did not become ready on port 7481. Run bun run server.ts in this folder to inspect the error.'
+    throw 'Agent-Desktop server did not become ready on port 7481. Run bun run server.ts in this folder to inspect the error.'
   }
 }
 
@@ -46,7 +46,7 @@ $edgeCandidates = @(
 $edge = $edgeCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 
 if ($edge) {
-  $profileDir = Join-Path $env:LOCALAPPDATA 'ClaudeDesk\EdgeProfile'
+  $profileDir = Join-Path $env:LOCALAPPDATA 'AgentDesktop\EdgeProfile'
   New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
   Start-Process -FilePath $edge -ArgumentList @(
     "--app=$appUrl",

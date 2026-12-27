@@ -1,6 +1,6 @@
 /*
  * Live end-to-end check against the local Anyplane backend.
- * Creates a temporary Claude session, requests one harmless Bash echo, verifies
+ * Creates a temporary CCode session, requests one harmless Bash echo, verifies
  * cross-client approval/realtime sync, checks persisted history on a phone-width
  * page, then renames and archives the temporary session.
  */
@@ -8,11 +8,11 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const { chromium } = require(process.env.PLAYWRIGHT_CORE_PATH || 'playwright-core')
 
-const BASE_URL = process.env.CLAUDE_DESK_URL || 'http://127.0.0.1:7481'
+const BASE_URL = process.env.AGENT_DESKTOP_URL || 'http://127.0.0.1:7481'
 const OUTPUT_DIR = path.resolve(__dirname, '..', 'test-output')
 const WORK_DIR = path.resolve(__dirname, '..')
-const PROMPT = '\u8bf7\u4f7f\u7528 Bash \u5de5\u5177\u8fd0\u884c\u547d\u4ee4 echo claude-desk-live-check\uff0c\u7136\u540e\u53ea\u56de\u590d\u8be5\u547d\u4ee4\u7684\u8f93\u51fa\u3002'
-const MARKER = 'claude-desk-live-check'
+const PROMPT = '\u8bf7\u4f7f\u7528 Bash \u5de5\u5177\u8fd0\u884c\u547d\u4ee4 echo agent-desktop-live-check\uff0c\u7136\u540e\u53ea\u56de\u590d\u8be5\u547d\u4ee4\u7684\u8f93\u51fa\u3002'
+const MARKER = 'agent-desktop-live-check'
 
 async function waitForListedSession(page, key, timeoutMs = 20_000) {
   const started = Date.now()
@@ -51,8 +51,8 @@ async function main() {
   await desktop.waitForTimeout(350)
   await desktop.locator('#newSessionCwd').fill(WORK_DIR)
   await desktop.locator('#newSessionCreate').click()
-  await desktop.waitForFunction(() => window.__claudeDesk.state.activeSession?.sessionId === 'new')
-  await desktop.waitForFunction(() => window.__claudeDesk.state.wsConnected && !document.querySelector('#promptInput').disabled)
+  await desktop.waitForFunction(() => window.__agentDesktop.state.activeSession?.sessionId === 'new')
+  await desktop.waitForFunction(() => window.__agentDesktop.state.wsConnected && !document.querySelector('#promptInput').disabled)
 
   await desktop.locator('#promptInput').fill(PROMPT)
   assert.equal(await desktop.locator('#sendBtn').getAttribute('aria-disabled'), 'false')
@@ -72,7 +72,7 @@ async function main() {
   sawApproval = approvalOrAnswer === 'approval'
 
   const runtime = await desktop.evaluate(() => {
-    const s = window.__claudeDesk.state.activeSession
+    const s = window.__agentDesktop.state.activeSession
     return { key: s.key, slug: s.slug, sessionId: s.sessionId, cwd: s.cwd }
   })
   assert(runtime.key.startsWith('s|'), `new session key should upgrade after spawn, got ${runtime.key}`)
@@ -123,7 +123,7 @@ async function main() {
 
   // Verify tool lifecycle and persisted conversation history.
   const desktopState = await desktop.evaluate((marker) => {
-    const messages = window.__claudeDesk.state.historyAcc.messages
+    const messages = window.__agentDesktop.state.historyAcc.messages
     const toolBlocks = messages.flatMap((message) => message.blocks.filter((block) => block.kind === 'tool'))
     const matchedTool = toolBlocks.find((block) => String(block.resultText || '').includes(marker))
     return {
@@ -150,7 +150,7 @@ async function main() {
   assert.deepEqual(issues, [], `browser issues: ${issues.join(' | ')}`)
   await browser.close()
 
-  // Anyplane only allows Claude rename/archive after its process leaves the idle recycler.
+  // Anyplane only allows CCode rename/archive after its process leaves the idle recycler.
   // Cleanup is best effort and intentionally happens outside the browser so a pending server
   // lifecycle does not look like a desktop UI console error.
   let cleanup = 'deferred_anyplane_idle'
@@ -163,7 +163,7 @@ async function main() {
       const renameResponse = await fetch(`${BASE_URL}/api/sessions/rename`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ key: runtime.key, title: 'Claude Desk \u5b9e\u65f6\u81ea\u68c0' }),
+        body: JSON.stringify({ key: runtime.key, title: 'Agent-Desktop \u5b9e\u65f6\u81ea\u68c0' }),
       })
       const archiveResponse = await fetch(`${BASE_URL}/api/sessions/archive`, {
         method: 'POST',

@@ -20,7 +20,7 @@ jobs:
         run: bun test
       - name: Syntax checks
         run: |
-          node --check bin/claude-desk.mjs
+          node --check bin/agent-desktop.mjs
           node --check public/app.js
           node --check public/core.js
       - name: Pack npm tarball

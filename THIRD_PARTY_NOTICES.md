@@ -1,6 +1,6 @@
 # Third-party notices
 
-Claude Desk adapts UI elements from **Lucian UX/UI Prompt** by Seokwoooo, licensed under the MIT License.
+Agent-Desktop adapts UI elements from **Lucian UX/UI Prompt** by Seokwoooo, licensed under the MIT License.
 
 Source: https://lucianlabs.dev/uxui-prompt/
 

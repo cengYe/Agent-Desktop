@@ -1,5 +1,5 @@
 /**
- * Claude Code Desk
+ * Agent-Desktop
  *
  * Standalone desktop web shell for the existing Anyplane service.
  * It never edits Anyplane's installation or configuration: it reads the local token,
@@ -10,8 +10,8 @@ import { homedir } from 'node:os'
 import { delimiter, extname, join, normalize, resolve, sep } from 'node:path'
 import { spawn } from 'node:child_process'
 
-const DESK_HOST = process.env.CLAUDE_DESK_HOST || '127.0.0.1'
-const DESK_PORT = Number(process.env.CLAUDE_DESK_PORT || 7481)
+const DESK_HOST = process.env.AGENT_DESKTOP_HOST || '127.0.0.1'
+const DESK_PORT = Number(process.env.AGENT_DESKTOP_PORT || 7481)
 const PUBLIC_DIR = resolve(import.meta.dir, 'public')
 const DESK_VERSION = '1.0.4'
 const ADAPTER_FOR = 'anyplane 0.3.x'
@@ -88,7 +88,7 @@ function findAnyplaneCommand(): string | null {
 
 /** Start the original Anyplane CLI only when no service is already reachable. */
 function startAnyplaneIfNeeded(): boolean {
-  if (process.env.CLAUDE_DESK_NO_AUTOSTART === '1') return false
+  if (process.env.AGENT_DESKTOP_NO_AUTOSTART === '1') return false
   const command = findAnyplaneCommand()
   if (!command) return false
   try {
@@ -103,7 +103,7 @@ function startAnyplaneIfNeeded(): boolean {
     child.unref()
     return true
   } catch (error) {
-    console.warn('[claude-desk] Anyplane autostart skipped:', error instanceof Error ? error.message : error)
+    console.warn('[agent-desktop] Anyplane autostart skipped:', error instanceof Error ? error.message : error)
     return false
   }
 }
@@ -129,7 +129,7 @@ function openDesktopWindow(url: string): void {
       ]
       const edge = edgeCandidates.find((candidate) => candidate && existsSync(candidate))
       if (edge) {
-        const profile = join(process.env.LOCALAPPDATA || homedir(), 'ClaudeDesk', 'EdgeProfile')
+        const profile = join(process.env.LOCALAPPDATA || homedir(), 'AgentDesktop', 'EdgeProfile')
         const child = spawn(edge, [
           `--app=${url}`,
           '--window-size=1440,930',
@@ -145,7 +145,7 @@ function openDesktopWindow(url: string): void {
     const child = spawn(command, [url], { detached: true, stdio: 'ignore' })
     child.unref()
   } catch (error) {
-    console.warn('[claude-desk] Could not open a desktop window:', error instanceof Error ? error.message : error)
+    console.warn('[agent-desktop] Could not open a desktop window:', error instanceof Error ? error.message : error)
   }
 }
 
@@ -242,12 +242,12 @@ function sendToBrowser(ws: { send(data: string | Uint8Array): unknown }, data: u
 
 const ready = await waitForBackend()
 if (!ready) {
-  console.warn(`[claude-desk] Anyplane is not reachable at ${BACKEND_URL}; proxy will return 503 until it starts.`)
+  console.warn(`[agent-desktop] Anyplane is not reachable at ${BACKEND_URL}; proxy will return 503 until it starts.`)
   const command = findAnyplaneCommand()
   if (!command) {
-    console.warn('[claude-desk] Anyplane CLI was not found. Install it with: npm install -g anyplane')
-  } else if (process.env.CLAUDE_DESK_NO_AUTOSTART !== '1') {
-    console.warn(`[claude-desk] Tried Anyplane at ${command}. Check port 7480 or start Anyplane manually.`)
+    console.warn('[agent-desktop] Anyplane CLI was not found. Install it with: npm install -g anyplane')
+  } else if (process.env.AGENT_DESKTOP_NO_AUTOSTART !== '1') {
+    console.warn(`[agent-desktop] Tried Anyplane at ${command}. Check port 7480 or start Anyplane manually.`)
   }
 }
 
@@ -334,13 +334,13 @@ const server = Bun.serve<WSData>({
   },
 })
 
-console.log(`[claude-desk] Desktop console: http://localhost:${server.port}/`)
-console.log(`[claude-desk] Reusing Anyplane at ${BACKEND_URL} (unchanged)`)
-console.log(`[claude-desk] UI adapter target: ${ADAPTER_FOR}`)
+console.log(`[agent-desktop] Desktop console: http://localhost:${server.port}/`)
+console.log(`[agent-desktop] Reusing Anyplane at ${BACKEND_URL} (unchanged)`)
+console.log(`[agent-desktop] UI adapter target: ${ADAPTER_FOR}`)
 if (!['127.0.0.1', 'localhost', '::1'].includes(DESK_HOST)) {
-  console.warn('[claude-desk] Non-loopback host enabled. Claude Desk has no user accounts; use it only on a trusted network or behind your own authenticated reverse proxy.')
+  console.warn('[agent-desktop] Non-loopback host enabled. Agent-Desktop has no user accounts; use it only on a trusted network or behind your own authenticated reverse proxy.')
 }
-if (process.env.CLAUDE_DESK_OPEN === '1' && !process.argv.includes('--no-open')) {
+if (process.env.AGENT_DESKTOP_OPEN === '1' && !process.argv.includes('--no-open')) {
   setTimeout(() => openDesktopWindow(`http://localhost:${server.port}/`), 300)
 }
 

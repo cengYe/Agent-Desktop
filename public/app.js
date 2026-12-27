@@ -167,7 +167,7 @@ function writeStoredJson(key, value) {
   } catch {}
 }
 
-const storedTheme = localStorage.getItem('claude-desk.theme')
+const storedTheme = localStorage.getItem('agent-desktop.theme')
 const initialTheme = storedTheme === 'dark' || storedTheme === 'light'
   ? storedTheme
   : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
@@ -179,8 +179,8 @@ const state = {
   sessions: [],
   activeKey: null,
   activeSession: null,
-  filter: ['all', 'claude', 'codex'].includes(localStorage.getItem('claude-desk.filter.v2'))
-    ? localStorage.getItem('claude-desk.filter.v2')
+  filter: ['all', 'claude', 'codex'].includes(localStorage.getItem('agent-desktop.filter.v2'))
+    ? localStorage.getItem('agent-desktop.filter.v2')
     : 'all',
   query: '',
   searchActive: -1,
@@ -194,11 +194,11 @@ const state = {
   modelNames: {},
   codexModels: [],
   backends: {},
-  modelSelections: readStoredJson('claude-desk.models', {}),
-  modeSelections: readStoredJson('claude-desk.modes', {}),
-  effortSelections: readStoredJson('claude-desk.efforts', {}),
+  modelSelections: readStoredJson('agent-desktop.models', {}),
+  modeSelections: readStoredJson('agent-desktop.modes', {}),
+  effortSelections: readStoredJson('agent-desktop.efforts', {}),
   theme: initialTheme,
-  sidebarRail: localStorage.getItem('claude-desk.sidebarRail') === '1',
+  sidebarRail: localStorage.getItem('agent-desktop.sidebarRail') === '1',
   inspectorOpen: false,
   ws: null,
   wsConnected: false,
@@ -380,7 +380,7 @@ function setTheme(theme, persist = true) {
   state.theme = theme === 'dark' ? 'dark' : 'light'
   document.documentElement.dataset.theme = state.theme
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', state.theme === 'dark' ? '#0c0d0f' : '#f7f5ef')
-  if (persist) localStorage.setItem('claude-desk.theme', state.theme)
+  if (persist) localStorage.setItem('agent-desktop.theme', state.theme)
 }
 
 function toggleTheme() {
@@ -410,11 +410,11 @@ function updateBackendFooter() {
   els.backendLabel.textContent = 'Anyplane'
   const claudeState = state.backends?.claude?.state
   const stateText = claudeState === 'token' || claudeState === 'logged-in' || claudeState === 'ready'
-    ? 'Claude 已就绪'
+    ? 'CCode 已就绪'
     : claudeState === 'custom-provider'
       ? '自定义模型已就绪'
       : claudeState === 'unauthenticated'
-        ? 'Claude 待登录'
+        ? 'CCode 待登录'
         : '本地代理已连接'
   els.backendSub.textContent = `${stateText} · 与手机端同步`
 }
@@ -892,7 +892,7 @@ function updateEmptyState() {
 
   if (!session) {
     els.emptyTitle.textContent = '从一个清晰的指令开始'
-    els.emptyDescription.textContent = '选择左侧历史会话继续工作，或新建 Claude Code / Codex 会话。实时输出、工具调用与审批会显示在这里。'
+    els.emptyDescription.textContent = '选择左侧历史会话继续工作，或新建 CCode / Codex 会话。实时输出、工具调用与审批会显示在这里。'
     els.emptyNewSession.textContent = '新建会话'
     els.quickPrompts.hidden = false
     return
@@ -908,14 +908,14 @@ function updateEmptyState() {
 
   if (session.dirExists === false) {
     els.emptyTitle.textContent = '工作目录已不存在'
-    els.emptyDescription.textContent = `无法在 ${session.cwd || '原目录'} 启动 ${session.backend === 'codex' ? 'Codex' : 'Claude Code'}。请新建一个指向有效目录的会话，或回到 Anyplane 归档此会话。`
+    els.emptyDescription.textContent = `无法在 ${session.cwd || '原目录'} 启动 ${session.backend === 'codex' ? 'Codex' : 'CCode'}。请新建一个指向有效目录的会话，或回到 Anyplane 归档此会话。`
     els.emptyNewSession.textContent = '新建会话'
     els.quickPrompts.hidden = true
     return
   }
 
   els.emptyTitle.textContent = session.sessionId === 'new' ? '新会话已就绪' : '从下一条指令继续'
-  const agentName = session.backend === 'codex' ? 'Codex' : 'Claude Code'
+  const agentName = session.backend === 'codex' ? 'Codex' : 'CCode'
   els.emptyDescription.textContent = session.sessionId === 'new'
     ? `当前目录：${session.cwd}。输入第一条指令后，${agentName} 会启动并把会话同步到 Anyplane。`
     : '这个历史会话还没有可显示的消息。你可以直接发送新指令继续当前会话。'
@@ -972,7 +972,7 @@ function renderAttachments() {
 
 function updateComposerState() {
   const session = state.activeSession
-  const agentName = session?.backend === 'codex' ? 'Codex' : 'Claude Code'
+  const agentName = session?.backend === 'codex' ? 'Codex' : 'CCode'
   const disabled = !session || session.dirExists === false
   const busy = Boolean(session) && isBusy()
   const hasInput = Boolean(els.promptInput.value.trim() || state.attachments.length > 0)
@@ -1051,7 +1051,7 @@ function composerModelItems() {
   const values = state.config.models?.length ? state.config.models : ['haiku', 'sonnet', 'opus', 'fable']
   for (const value of values) {
     const info = state.modelNames?.[value]
-    const detail = info?.id || info?.name || 'Claude Code 模型档位'
+    const detail = info?.id || info?.name || 'CCode 模型档位'
     items.push({
       value,
       label: MODEL_LABELS[value] || value,
@@ -1140,17 +1140,17 @@ function sendControl(kind, value) {
   if (kind === 'model') {
     state.selectedModel = value
     state.modelSelections[state.activeKey] = value
-    writeStoredJson('claude-desk.models', state.modelSelections)
+    writeStoredJson('agent-desktop.models', state.modelSelections)
     state.ws?.send(JSON.stringify({ kind: 'control', subtype: 'set_model', extra: { model: value } }))
   } else if (kind === 'mode') {
     state.permMode = value
     state.modeSelections[state.activeKey] = value
-    writeStoredJson('claude-desk.modes', state.modeSelections)
+    writeStoredJson('agent-desktop.modes', state.modeSelections)
     state.ws?.send(JSON.stringify({ kind: 'control', subtype: 'set_permission_mode', extra: { mode: value } }))
   } else if (kind === 'effort') {
     state.effort = value
     state.effortSelections[state.activeKey] = value
-    writeStoredJson('claude-desk.efforts', state.effortSelections)
+    writeStoredJson('agent-desktop.efforts', state.effortSelections)
     state.ws?.send(JSON.stringify({ kind: 'update_env', variables: { CLAUDE_CODE_EFFORT_LEVEL: value } }))
   }
   return true
@@ -1227,8 +1227,8 @@ function renderInspector() {
     : status.key === 'waiting'
       ? `${state.approvals.length || 1} 个操作等待审批`
       : status.key === 'idle'
-        ? (state.live.spawned ? 'Claude Code 进程在线，可立即继续' : '已加载历史，将在发送时启动 CLI')
-        : '发送首条消息时按需启动 Claude Code'
+        ? (state.live.spawned ? 'CCode 进程在线，可立即继续' : '已加载历史，将在发送时启动 CLI')
+        : '发送首条消息时按需启动 CCode'
 
   els.inspectorOverview.innerHTML = `
     <div class="inspector-state is-${status.key}">
@@ -1242,7 +1242,7 @@ function renderInspector() {
         ? `<div class="context-number"><b>${percent}%</b><span>${formatTokens(used)} / ${formatTokens(windowSize)} tokens</span></div>
            <div class="context-bar"><i style="width:${percent}%"></i></div>
            <div class="context-caption"><span>输入 ${formatTokens(context.inputTokens)}</span><span>缓存读取 ${formatTokens(context.cacheReadTokens)}</span></div>`
-        : '<div class="inspector-note">完成一轮对话后，这里会显示 Claude Code 当前上下文窗口占用。</div>'}
+        : '<div class="inspector-note">完成一轮对话后，这里会显示 CCode 当前上下文窗口占用。</div>'}
     </div>
     <div class="inspector-card">
       <div class="inspector-card-head"><b>累计用量</b><small>SESSION TOTAL</small></div>
@@ -1267,7 +1267,7 @@ function renderInspector() {
 
   const orderedTools = [...tools].reverse()
   if (!orderedTools.length) {
-    els.inspectorTools.innerHTML = `<div class="inspector-empty"><svg viewBox="0 0 24 24"><path d="m5 8 5 4-5 4M12.5 16.5H19"/></svg><b>还没有工具调用</b><small>Claude 执行命令、读写文件或搜索代码后，会在这里形成可跳转的工具轨迹。</small></div>`
+    els.inspectorTools.innerHTML = `<div class="inspector-empty"><svg viewBox="0 0 24 24"><path d="m5 8 5 4-5 4M12.5 16.5H19"/></svg><b>还没有工具调用</b><small>CCode 执行命令、读写文件或搜索代码后，会在这里形成可跳转的工具轨迹。</small></div>`
   } else {
     els.inspectorTools.innerHTML = `<div class="inspector-card-head" style="padding:3px 3px 2px"><b>工具轨迹</b><small>${orderedTools.length} CALLS</small></div>
       <div class="tool-traces">${orderedTools.map((tool) => {
@@ -1285,7 +1285,7 @@ function renderInspector() {
     ['工作目录', session.cwd || '未设置', 'mono wrap'],
     ['项目', projectName(session.cwd), ''],
     ['分支', session.gitBranch || session.branch || '—', 'mono'],
-    ['来源', session.backend === 'codex' ? 'Codex' : 'Claude Code', ''],
+    ['来源', session.backend === 'codex' ? 'Codex' : 'CCode', ''],
     ['会话 ID', session.sessionId || 'new', 'mono wrap'],
     ['会话键', session.key, 'mono wrap'],
     ['最后更新', session.mtime ? formatRelativeTime(session.mtime) : '—', ''],
@@ -1298,7 +1298,7 @@ function renderInspector() {
       <div class="inspector-kv">${metaRows.map(([key, value, cls]) => `<div class="inspector-kv-row"><span>${escapeHtml(key)}</span><b class="${cls}">${escapeHtml(value)}</b></div>`).join('')}</div>
       <button type="button" class="inspector-copy-btn" data-copy-cwd>复制工作目录</button>
     </div>
-    ${slashCommands.length ? `<div class="inspector-card"><div class="inspector-card-head"><b>可用斜杠命令</b><small>${slashCommands.length} COMMANDS</small></div><div class="slash-list">${slashCommands.slice(0, 10).map((command) => `<div class="slash-item"><code>/${escapeHtml(command.name || command)}</code><span>${escapeHtml(command.description || 'Claude Code 命令')}</span></div>`).join('')}</div></div>` : ''}
+    ${slashCommands.length ? `<div class="inspector-card"><div class="inspector-card-head"><b>可用斜杠命令</b><small>${slashCommands.length} COMMANDS</small></div><div class="slash-list">${slashCommands.slice(0, 10).map((command) => `<div class="slash-item"><code>/${escapeHtml(command.name || command)}</code><span>${escapeHtml(command.description || 'CCode 命令')}</span></div>`).join('')}</div></div>` : ''}
     <div class="inspector-card"><div class="inspector-note">桌面端只代理并展示 Anyplane 的公开接口。Anyplane 升级后，原手机端与 CLI 配置保持不变。</div></div>`
 }
 
@@ -1424,7 +1424,7 @@ function renderToolBlock(block, messageId, index) {
 function renderAssistantMessage(message, options = {}) {
   const draft = options.draft === true
   const isCodex = state.activeSession?.backend === 'codex'
-  const assistantName = isCodex ? 'Codex' : 'Claude'
+  const assistantName = isCodex ? 'Codex' : 'CCode'
   const htmlBlocks = []
   const blocks = message.blocks || []
   blocks.forEach((block, index) => {
@@ -1535,7 +1535,7 @@ function renderApprovals() {
         <div class="u455-full"${uiState !== 'ask' ? ' inert' : ''}>
           <div class="u455-hd">
             <span class="u455-tl" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m6.5 8 4 4-4 4M12.5 16.5h5"/></svg></span>
-            <span class="u455-tt"><b>允许 Claude 使用 ${escapeHtml(toolName)}？</b><small>Claude Code 请求在本机执行此操作</small></span>
+            <span class="u455-tt"><b>允许 CCode 使用 ${escapeHtml(toolName)}？</b><small>CCode 请求在本机执行此操作</small></span>
             <span class="approval-queue-state">${approvals.length > 1 ? `${index + 1} / ${approvals.length}` : '等待裁决'}</span>
           </div>
           <div class="u455-cd"><span aria-hidden="true">$</span><code>${escapeHtml(preview || `${toolName}(${JSON.stringify(approval.input || {})})`)}</code></div>
@@ -2121,7 +2121,7 @@ function handleWsEvent(event, epoch) {
         })
         renderApprovals()
         afterNewContent(true)
-        announce(`Claude 请求审批 ${event.toolName || '工具调用'}`)
+        announce(`CCode 请求审批 ${event.toolName || '工具调用'}`)
       }
       break
     }
@@ -2452,7 +2452,7 @@ function selectSession(key, options = {}) {
   resetSessionRuntime(session)
   if (state.filter !== 'all' && session.backend !== state.filter) {
     state.filter = 'all'
-    localStorage.setItem('claude-desk.filter.v2', 'all')
+    localStorage.setItem('agent-desktop.filter.v2', 'all')
   }
   history.replaceState(null, '', `#session=${encodeURIComponent(session.key)}`)
   if (options.closeMobile !== false) closeMobileSidebar()
@@ -2593,7 +2593,7 @@ function sendCurrentMessage(textOverride = null) {
     showToast('发送失败', { type: 'error' })
     return false
   }
-  const agentName = session.backend === 'codex' ? 'Codex' : 'Claude Code'
+  const agentName = session.backend === 'codex' ? 'Codex' : 'CCode'
   els.composerLive.textContent = wasBusy ? '消息已加入发送队列' : `已发送给 ${agentName}`
   announce(wasBusy ? '消息已加入发送队列' : '消息已发送')
   return true
@@ -2765,7 +2765,7 @@ function updateSessionActionButtons(root, session) {
     const action = button.dataset.sessionAction || button.dataset.rowAction
     if (action !== 'rename' && action !== 'archive') return
     button.disabled = onlineClaude
-    button.title = onlineClaude ? 'Claude 会话仍在线，等待 CLI 退出后才能执行此操作' : ''
+    button.title = onlineClaude ? 'CCode 会话仍在线，等待 CLI 退出后才能执行此操作' : ''
   })
 }
 
@@ -2849,7 +2849,7 @@ async function handleSessionMenuAction(action, key = state.activeKey) {
   closeRowMenu()
   const session = key ? getSessionByKey(key) : null
   if ((action === 'rename' || action === 'archive') && isClaudeSessionOnline(session)) {
-    showToast('该 Claude 会话仍在线，等待 CLI 退出后才能重命名或归档', { type: 'error' })
+    showToast('该 CCode 会话仍在线，等待 CLI 退出后才能重命名或归档', { type: 'error' })
     return
   }
   if (action === 'rename') openRename(key)
@@ -2876,8 +2876,8 @@ function renderNewSessionBackend() {
     button.setAttribute('aria-checked', String(selected))
   })
   const title = $('#newSessionTitle')
-  if (title) title.textContent = backend === 'codex' ? '新建 Codex 会话' : '新建 Claude Code 会话'
-  els.newSessionCreate.textContent = `在此目录新建 ${backend === 'codex' ? 'Codex' : 'Claude Code'} 会话`
+  if (title) title.textContent = backend === 'codex' ? '新建 Codex 会话' : '新建 CCode 会话'
+  els.newSessionCreate.textContent = `在此目录新建 ${backend === 'codex' ? 'Codex' : 'CCode'} 会话`
 }
 
 function renderDirectoryQuick() {
@@ -2889,7 +2889,7 @@ function renderDirectoryQuick() {
     candidates.push({ label, path })
   }
   if (state.activeSession?.cwd) add('当前会话目录', state.activeSession.cwd)
-  const previous = localStorage.getItem('claude-desk.lastCwd')
+  const previous = localStorage.getItem('agent-desktop.lastCwd')
   if (previous && previous !== state.activeSession?.cwd) add('上次新建目录', previous)
   if (state.newSession.home) {
     add('用户目录', state.newSession.home)
@@ -2957,7 +2957,7 @@ function openNewSessionModal() {
   ns.open = true
   ns.backend = state.activeSession?.backend
     || (state.filter !== 'all' ? state.filter : null)
-    || localStorage.getItem('claude-desk.lastBackend')
+    || localStorage.getItem('agent-desktop.lastBackend')
     || 'claude'
   if (ns.backend !== 'codex') ns.backend = 'claude'
   ns.selectedPath = ''
@@ -2970,7 +2970,7 @@ function openNewSessionModal() {
   els.newSessionModal.hidden = false
   renderNewSessionBackend()
   renderDirectoryQuick()
-  const initial = localStorage.getItem('claude-desk.lastCwd') || state.activeSession?.cwd || ''
+  const initial = localStorage.getItem('agent-desktop.lastCwd') || state.activeSession?.cwd || ''
   void browseDirectory(initial)
   requestAnimationFrame(() => {
     els.newSessionCwd.focus()
@@ -3000,8 +3000,8 @@ async function createNewSession() {
     await api(`/api/fs/list?path=${encodeURIComponent(cwd)}`)
     const response = await api('/api/sessions', { method: 'POST', body: { cwd, backend } })
     if (!response?.key) throw new Error('Anyplane 未返回会话键')
-    localStorage.setItem('claude-desk.lastCwd', cwd)
-    localStorage.setItem('claude-desk.lastBackend', backend)
+    localStorage.setItem('agent-desktop.lastCwd', cwd)
+    localStorage.setItem('agent-desktop.lastBackend', backend)
     state.config.models = state.config.models || ['haiku', 'sonnet', 'opus', 'fable']
     const resolvedBackend = response.backend === 'codex' ? 'codex' : backend
     const isCodex = resolvedBackend === 'codex'
@@ -3058,7 +3058,7 @@ async function createNewSession() {
       updateComposerState()
     }
     setTimeout(() => els.promptInput.focus(), 150)
-    showToast(`新会话已就绪，输入第一条指令后启动 ${isCodex ? 'Codex' : 'Claude Code'}`)
+    showToast(`新会话已就绪，输入第一条指令后启动 ${isCodex ? 'Codex' : 'CCode'}`)
   } catch (error) {
     showNewSessionError(error.message || '无法在该目录新建会话')
   } finally {
@@ -3082,7 +3082,7 @@ const PALETTE_ICONS = {
 
 function paletteCommands() {
   const commands = [
-    { type: 'action', action: 'new', group: '命令', label: '新建 AI 会话', sub: '选择 Claude Code 或 Codex 及工作目录', icon: 'plus', color: 'linear-gradient(140deg,#df8a6b,#bd6046)', shortcut: 'Ctrl N', keywords: 'new session create 新建 会话 claude codex' },
+    { type: 'action', action: 'new', group: '命令', label: '新建 AI 会话', sub: '选择 CCode 或 Codex 及工作目录', icon: 'plus', color: 'linear-gradient(140deg,#df8a6b,#bd6046)', shortcut: 'Ctrl N', keywords: 'new session create 新建 会话 ccode codex' },
     { type: 'action', action: 'theme', group: '命令', label: state.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题', sub: '仅影响桌面端外观', icon: 'moon', plain: true, keywords: 'theme dark light 主题 明暗' },
     { type: 'action', action: 'inspector', group: '命令', label: '切换会话详情面板', sub: '上下文占用、工具轨迹与会话信息', icon: 'panel', plain: true, keywords: 'inspector panel 详情 工具' },
     { type: 'action', action: 'sidebar', group: '命令', label: '展开或收起历史侧栏', sub: '在完整列表与图标栏之间切换', icon: 'side', plain: true, shortcut: 'Ctrl B', keywords: 'sidebar history 历史 侧栏' },
@@ -3304,7 +3304,7 @@ function toggleSidebar() {
     return
   }
   state.sidebarRail = !state.sidebarRail
-  localStorage.setItem('claude-desk.sidebarRail', state.sidebarRail ? '1' : '0')
+  localStorage.setItem('agent-desktop.sidebarRail', state.sidebarRail ? '1' : '0')
   syncSidebarRailClass()
   updateDrawerBackdrop()
   requestAnimationFrame(updateSessionHighlight)
@@ -3485,7 +3485,7 @@ function bindEvents() {
     button.addEventListener('click', () => {
       const next = button.dataset.sessionFilter
       state.filter = ['all', 'claude', 'codex'].includes(next) ? next : 'all'
-      localStorage.setItem('claude-desk.filter.v2', state.filter)
+      localStorage.setItem('agent-desktop.filter.v2', state.filter)
       filterSessionsFromSidebar()
     })
   })
@@ -3701,7 +3701,7 @@ function bindEvents() {
     const button = event.target.closest('[data-new-backend]')
     if (!button) return
     state.newSession.backend = button.dataset.newBackend === 'codex' ? 'codex' : 'claude'
-    localStorage.setItem('claude-desk.lastBackend', state.newSession.backend)
+    localStorage.setItem('agent-desktop.lastBackend', state.newSession.backend)
     renderNewSessionBackend()
   })
   els.newSessionModal.addEventListener('mousedown', (event) => {
@@ -3943,7 +3943,7 @@ async function init() {
   }, 45_000)
 }
 
-window.__claudeDesk = {
+window.__agentDesktop = {
   version: '1.0.4',
   adapterFor: 'anyplane 0.3.x',
   state,

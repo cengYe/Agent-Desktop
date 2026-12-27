@@ -1,10 +1,10 @@
-/* Browser smoke test. Run with the desktop server on CLAUDE_DESK_URL (default 7481). */
+/* Browser smoke test. Run with the desktop server on AGENT_DESKTOP_URL (default 7481). */
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { chromium } = require(process.env.PLAYWRIGHT_CORE_PATH || 'playwright-core')
 
-const BASE_URL = process.env.CLAUDE_DESK_URL || 'http://127.0.0.1:7481'
+const BASE_URL = process.env.AGENT_DESKTOP_URL || 'http://127.0.0.1:7481'
 const OUTPUT_DIR = path.resolve(__dirname, '..', 'test-output')
 const TEST_CODEX_CWD = path.join(OUTPUT_DIR, 'codex-new-session-cwd')
 
@@ -33,7 +33,7 @@ async function main() {
   assert(sidebarRows > 0 && sidebarRows < 80, `expected project sessions, got ${sidebarRows}`)
   assert.equal(await page.locator('[data-session-filter="all"]').getAttribute('aria-selected'), 'true')
   const mixedBadges = (await page.locator('.u417-av').allTextContents()).join(' ')
-  assert(mixedBadges.includes('CC') && mixedBadges.includes('CX'), 'default view should show Claude Code and Codex together')
+  assert(mixedBadges.includes('CC') && mixedBadges.includes('CX'), 'default view should show CCode and Codex together')
 
   await page.locator('[data-session-filter="codex"]').click()
   await page.waitForTimeout(180)
@@ -123,9 +123,9 @@ async function main() {
   await page.locator('#newSessionCwd').fill(TEST_CODEX_CWD)
   await page.waitForTimeout(200)
   await page.locator('#newSessionCreate').click()
-  await page.waitForFunction(() => window.__claudeDesk.state.activeSession?.backend === 'codex' && window.__claudeDesk.state.activeSession?.sessionId === 'new')
+  await page.waitForFunction(() => window.__agentDesktop.state.activeSession?.backend === 'codex' && window.__agentDesktop.state.activeSession?.sessionId === 'new')
   await page.waitForTimeout(800)
-  assert.equal(await page.evaluate(() => window.__claudeDesk.state.activeSession?.sessionId), 'new')
+  assert.equal(await page.evaluate(() => window.__agentDesktop.state.activeSession?.sessionId), 'new')
   assert((await page.locator('#promptInput').getAttribute('placeholder')).includes('Codex'))
   await page.screenshot({ path: path.join(OUTPUT_DIR, 'dual-backend.png') })
 

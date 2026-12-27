@@ -55,11 +55,11 @@ beforeAll(async () => {
 
   const env = {
     ...process.env,
-    CLAUDE_DESK_PORT: String(DESK_PORT),
-    CLAUDE_DESK_HOST: '127.0.0.1',
+    AGENT_DESKTOP_PORT: String(DESK_PORT),
+    AGENT_DESKTOP_HOST: '127.0.0.1',
     ANYPLANE_URL: `http://127.0.0.1:${backend.port}`,
     ANYPLANE_TOKEN: AUTH_TOKEN,
-    CLAUDE_DESK_NO_AUTOSTART: '1',
+    AGENT_DESKTOP_NO_AUTOSTART: '1',
   }
   child = Bun.spawn(['bun', 'run', join(ROOT, 'server.ts')], {
     cwd: ROOT,
@@ -110,7 +110,7 @@ describe('standalone desktop proxy', () => {
     const response = await fetch(`${BASE}/`)
     const html = await response.text()
     expect(response.status).toBe(200)
-    expect(html).toContain('Claude Desk')
+    expect(html).toContain('Agent-Desktop')
     expect(response.headers.get('content-security-policy')).toContain("object-src 'none'")
     expect(response.headers.get('cache-control')).toBe('no-cache')
 
@@ -121,7 +121,7 @@ describe('standalone desktop proxy', () => {
     const traversal = await fetch(`${BASE}/%2e%2e/server.ts`)
     const traversalBody = await traversal.text()
     expect(traversalBody).not.toContain('Bun.serve')
-    expect(traversalBody).toContain('Claude Desk')
+    expect(traversalBody).toContain('Agent-Desktop')
   })
 
   test('proxies WebSocket messages to and from Anyplane', async () => {
