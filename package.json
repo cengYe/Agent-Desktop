@@ -1,0 +1,54 @@
+{
+  "name": "claude-code-desk",
+  "version": "1.0.0",
+  "description": "Desktop-first Claude Code control console with live sessions, history, tools and approvals via Anyplane.",
+  "type": "module",
+  "bin": {
+    "claude-desk": "./bin/claude-desk.mjs"
+  },
+  "files": [
+    "bin",
+    "public",
+    "server.ts",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE",
+    "docs",
+    "start-desktop.ps1",
+    "stop-desktop.ps1",
+    "启动 Claude Desk.cmd",
+    "停止 Claude Desk.cmd"
+  ],
+  "scripts": {
+    "start": "bun run server.ts",
+    "dev": "bun run --hot server.ts",
+    "test": "bun test",
+    "prepack": "bun test",
+    "doctor": "node bin/claude-desk.mjs doctor"
+  },
+  "keywords": [
+    "claude-code",
+    "claude",
+    "anyplane",
+    "desktop",
+    "webui",
+    "coding-agent"
+  ],
+  "author": "zengxingen",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cengYe/claude-code-desk.git"
+  },
+  "homepage": "https://github.com/cengYe/claude-code-desk#readme",
+  "bugs": {
+    "url": "https://github.com/cengYe/claude-code-desk/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "bun": ">=1.4.0"
+  }
+}

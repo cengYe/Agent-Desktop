@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#1b1a18" />
+    <title>Claude Desk · Claude Code 桌面操作台</title>
+    <!--
+      Lucian UX/UI Prompt #417 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#417
+      Lucian UX/UI Prompt #452 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#452
+      Lucian UX/UI Prompt #455 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#455
+      Lucian UX/UI Prompt #046 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#046
+      Lucian UX/UI Prompt #416 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#416
+      Lucian UX/UI Prompt #435 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#435
+      Lucian UX/UI Prompt #008 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#008
+      Lucian UX/UI Prompt #429 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#429
+    -->
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell ux">
+      <div id="connectionBanner" class="connection-banner" role="status" hidden>
+        <span class="connection-banner-dot" aria-hidden="true"></span>
+        <span id="connectionBannerText">正在连接 Anyplane…</span>
+        <button type="button" id="connectionRetry" class="connection-banner-btn">重新连接</button>
+      </div>
+
+      <div class="workspace" id="workspace">
+        <!-- Lucian UX/UI Prompt #417 · Collapsible sidebar · adapted as the shared history rail -->
+        <div class="ux u417 app-sidebar-wrap" id="sidebarRoot">
+          <aside class="u417-sb app-sidebar" id="sidebar" aria-label="历史会话">
+            <div class="u417-hd">
+              <span class="u417-mk" aria-hidden="true">
+                <svg viewBox="0 0 20 20"><path d="M5.1 5.5a6.7 6.7 0 0 1 10.3 5.6c0 3.7-2.8 6.2-6 6.2-2.6 0-4.7-1.5-5.5-3.8"/><path d="M3.1 9.6 5 12l2.8-2.1M4.4 11.8a6.7 6.7 0 0 1-.5-2.5"/></svg>
+              </span>
+              <div class="u417-brand u417-lb">
+                <b>Claude Desk</b>
+                <small>Code Console</small>
+              </div>
+              <button type="button" class="u417-rail-new" id="railNewSession" aria-label="新建会话" title="新建会话">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11"/></svg>
+              </button>
+            </div>
+
+            <div class="u417-primary u417-lb">
+              <button type="button" class="u417-new-btn" id="newSessionBtn">
+                <span class="u417-new-ic" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11"/></svg></span>
+                <span>新建 Claude 会话</span>
+                <kbd>Ctrl N</kbd>
+              </button>
+            </div>
+
+            <!-- Lucian UX/UI Prompt #429 · Search autocomplete · adapted as history session search -->
+            <div class="ux u429 sidebar-search u417-lb" id="sessionSearchRoot">
+              <div class="u429-w">
+                <label class="u429-f">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+                  <input class="u429-in" id="sessionSearch" type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-label="搜索历史会话" placeholder="搜索历史会话" autocomplete="off" spellcheck="false" />
+                  <kbd class="u429-kb" aria-hidden="true">/</kbd>
+                </label>
+                <div class="u429-dd"><i class="u429-pill" aria-hidden="true"></i><div class="u429-lb" id="sessionSearchResults" role="listbox"></div></div>
+              </div>
+              <p class="u429-live" id="sessionSearchLive" role="status"></p>
+            </div>
+
+            <div class="u417-filter u417-lb" role="tablist" aria-label="会话来源">
+              <button type="button" class="is-active" data-session-filter="claude" role="tab" aria-selected="true">Claude Code</button>
+              <button type="button" data-session-filter="all" role="tab" aria-selected="false">全部</button>
+            </div>
+
+            <div class="u417-list-wrap">
+              <ul class="u417-nav u417-session-list" id="sessionList" aria-label="会话历史">
+                <li class="u417-pl" aria-hidden="true"></li>
+              </ul>
+              <div id="sessionListEmpty" class="u417-empty u417-lb" hidden>
+                <span aria-hidden="true">∅</span>
+                <b>没有匹配的会话</b>
+                <small>调整搜索词或新建一个 Claude Code 会话</small>
+              </div>
+              <div id="sessionListLoading" class="u417-empty u417-lb">
+                <span class="spinner" aria-hidden="true"></span>
+                <b>正在读取历史会话</b>
+                <small>来自 Anyplane 的本地会话索引</small>
+              </div>
+            </div>
+
+            <div class="u417-foot u417-lb">
+              <div class="u417-service">
+                <i id="backendDot" class="service-dot" aria-hidden="true"></i>
+                <span>
+                  <b id="backendLabel">Anyplane</b>
+                  <small id="backendSub">正在检查连接</small>
+                </span>
+              </div>
+              <button type="button" class="u417-settings-btn" id="themeBtnRail" aria-label="切换主题" title="切换主题">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.3A6.4 6.4 0 0 1 7.7 4.2a6.4 6.4 0 1 0 8.1 8.1Z"/></svg>
+              </button>
+            </div>
+
+            <button class="u417-tg" id="sidebarToggle" type="button" aria-expanded="true" aria-label="收起侧边栏">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5"/></svg>
+            </button>
+          </aside>
+        </div>
+
+        <main class="center-pane" id="centerPane">
+          <header class="topbar" id="topbar">
+            <button type="button" class="icon-btn mobile-only" id="mobileSidebarBtn" aria-label="打开会话历史">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h9"/></svg>
+            </button>
+            <div class="topbar-title-wrap">
+              <div class="topbar-title-row">
+                <button type="button" class="topbar-title" id="sessionTitleBtn" title="点击重命名当前会话">
+                  <span id="sessionTitle">选择或新建一个会话</span>
+                </button>
+                <span id="sessionStatusPill" class="status-pill" data-state="offline">
+                  <i aria-hidden="true"></i><span>离线</span>
+                </span>
+              </div>
+              <div class="topbar-meta">
+                <span class="path-text" id="sessionCwd">尚未选择工作目录</span>
+                <span class="meta-sep" id="branchSep" hidden>·</span>
+                <span class="branch-pill" id="sessionBranch" hidden></span>
+              </div>
+            </div>
+            <div class="topbar-actions">
+              <button type="button" class="icon-btn" id="paletteBtn" aria-label="打开命令面板" title="命令面板 (Ctrl K)">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.3"/><path d="m13.2 13.2 3.6 3.6"/></svg>
+              </button>
+              <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换主题">
+                <svg class="theme-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.3"/><path d="M10 2.4v1.8M10 15.8v1.8M2.4 10h1.8M15.8 10h1.8M4.6 4.6l1.3 1.3M14.1 14.1l1.3 1.3M4.6 15.4l1.3-1.3M14.1 5.9l1.3-1.3"/></svg>
+                <svg class="theme-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.3A6.4 6.4 0 0 1 7.7 4.2a6.4 6.4 0 1 0 8.1 8.1Z"/></svg>
+              </button>
+              <button type="button" class="icon-btn inspector-toggle" id="inspectorToggle" aria-label="打开会话详情" aria-expanded="true" title="会话详情">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3.5" width="14" height="13" rx="2.3"/><path d="M12 3.5v13"/></svg>
+              </button>
+              <div class="menu-anchor">
+                <button type="button" class="icon-btn" id="sessionMenuBtn" aria-label="会话操作" aria-haspopup="menu" aria-expanded="false" title="会话操作">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1"/><circle cx="10" cy="10" r="1"/><circle cx="15.5" cy="10" r="1"/></svg>
+                </button>
+                <div class="pop-menu" id="sessionMenu" role="menu" hidden>
+                  <button type="button" role="menuitem" data-session-action="rename"><span>重命名</span><kbd>F2</kbd></button>
+                  <button type="button" role="menuitem" data-session-action="copyPath"><span>复制工作目录</span></button>
+                  <button type="button" role="menuitem" data-session-action="refresh"><span>刷新会话</span><kbd>Ctrl R</kbd></button>
+                  <hr />
+                  <button type="button" role="menuitem" class="danger" data-session-action="archive"><span>归档到回收站</span></button>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <section class="conversation-shell" aria-label="对话区域">
+            <div class="messages-scroll" id="messagesScroll" tabindex="0" aria-label="会话消息">
+              <div class="messages-inner">
+                <div id="historyTop" class="history-top" hidden>
+                  <button type="button" id="loadOlderBtn" class="history-more-btn">
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M5.5 8.5 10 4l4.5 4.5"/></svg>
+                    <span>加载更早的消息</span>
+                  </button>
+                  <span id="historyCount" class="history-count"></span>
+                </div>
+                <div id="messageList" class="message-list" aria-live="polite"></div>
+                <div id="approvalList" class="approval-list" hidden></div>
+                <div id="draftList" class="message-list draft-list" aria-live="polite"></div>
+                <div id="sessionEmpty" class="session-empty" hidden>
+                  <div class="empty-mark" aria-hidden="true">
+                    <svg viewBox="0 0 28 28"><path d="M7 8.2A9.2 9.2 0 0 1 21 15c0 5-3.8 8.2-8.2 8.2-3.5 0-6.4-2-7.6-5.1"/><path d="M4 14.2 6.6 17l3.8-2.8M6.3 16.8A9.2 9.2 0 0 1 6.1 13"/></svg>
+                  </div>
+                  <span class="eyebrow">CLAUDE CODE WORKSPACE</span>
+                  <h1 id="emptyTitle">从一个清晰的指令开始</h1>
+                  <p id="emptyDescription">选择左侧历史会话继续工作，或新建一个 Claude Code 会话。实时输出、工具调用与审批会显示在这里。</p>
+                  <div class="empty-actions" id="emptyActions">
+                    <button type="button" class="empty-primary" id="emptyNewSession">新建会话</button>
+                    <button type="button" class="empty-secondary" id="emptyOpenPalette">打开命令面板 <kbd>Ctrl K</kbd></button>
+                  </div>
+                  <div class="quick-prompts" id="quickPrompts">
+                    <button type="button" data-prompt="请先浏览当前项目结构，说明入口文件和主要模块，然后等待我的下一步指令。"><span>了解项目</span><small>扫描目录与入口</small></button>
+                    <button type="button" data-prompt="请检查当前工作区的未提交改动，找出可能的问题并给出最小修复建议。"><span>检查改动</span><small>审查 diff 与风险</small></button>
+                    <button type="button" data-prompt="请根据当前项目运行测试，汇总失败原因并修复可以确认的问题。"><span>运行测试</span><small>执行并分析结果</small></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <button type="button" class="scroll-bottom-btn" id="scrollBottomBtn" hidden aria-label="回到最新消息">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.8v12.4M5 11.5l5 5 5-5"/></svg>
+              <span id="scrollBottomText">回到最新</span>
+            </button>
+
+            <div class="composer-wrap" id="composerWrap">
+              <!-- Lucian UX/UI Prompt #452 · AI prompt box · adapted as the Claude Code command composer -->
+              <div class="ux u452 app-composer" id="composer">
+                <div class="u452-box composer-box" id="composerBox">
+                  <i class="u452-glow" aria-hidden="true"></i>
+                  <div class="composer-context-strip" id="pendingApprovalStrip" hidden>
+                    <span class="approval-strip-dot" aria-hidden="true"></span>
+                    <span id="pendingApprovalText">有 1 个操作等待审批</span>
+                    <button type="button" id="jumpApprovalBtn">查看审批</button>
+                  </div>
+                  <div class="attachment-tray" id="attachmentTray" hidden></div>
+                  <textarea class="u452-ta composer-ta" id="promptInput" rows="1" aria-label="发送给 Claude Code 的指令" placeholder="向 Claude Code 发送指令… Enter 发送，Shift+Enter 换行" spellcheck="false"></textarea>
+                  <div class="u452-bar composer-bar">
+                    <button type="button" class="u452-add" id="attachBtn" aria-label="添加图片" title="添加图片">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                    </button>
+                    <input type="file" id="imageInput" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden />
+                    <button type="button" class="u452-md" id="modelPill" aria-label="选择模型" aria-haspopup="listbox" aria-expanded="false" title="切换模型">
+                      <span class="u452-mv"><b id="modelLabel">自动</b></span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+                    </button>
+                    <button type="button" class="composer-pill" id="modePill" aria-label="选择权限模式" aria-haspopup="listbox" aria-expanded="false" title="权限模式">
+                      <span id="modeLabel">默认权限</span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+                    </button>
+                    <button type="button" class="composer-pill" id="effortPill" aria-label="选择思考强度" aria-haspopup="listbox" aria-expanded="false" title="思考强度">
+                      <span id="effortLabel">强度自动</span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+                    </button>
+                    <span class="composer-spacer"></span>
+                    <span class="composer-send-hint" id="composerSendHint"></span>
+                    <button type="button" class="u452-send" id="sendBtn" aria-label="发送" aria-disabled="true">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5.5M6 11l6-6 6 6"/></svg>
+                      <i class="u452-sq" aria-hidden="true"></i>
+                    </button>
+                  </div>
+                </div>
+                <div class="composer-menu" id="composerMenu" role="listbox" hidden></div>
+                <p class="u452-live" id="composerLive" role="status"></p>
+              </div>
+              <div class="composer-footnote" id="composerFootnote">
+                <span><i class="foot-dot" aria-hidden="true"></i>本机执行 · 与手机端实时同步</span>
+                <span id="sendModeHint">忙碌时输入内容回车会排队发送</span>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <!-- Lucian UX/UI Prompt #416 · Tabs · adapted as the desktop inspector -->
+        <div class="ux u416 inspector-wrap" id="inspectorWrap">
+          <div class="inspector-head">
+            <div>
+              <span class="eyebrow">SESSION INSPECTOR</span>
+              <strong>会话详情</strong>
+            </div>
+            <button type="button" class="icon-btn inspector-close" id="inspectorClose" aria-label="关闭会话详情">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+            </button>
+          </div>
+          <div class="u416-tl inspector-tabs" role="tablist" aria-label="会话详情视图">
+            <span class="u416-th" aria-hidden="true"></span>
+            <button class="u416-tab" type="button" role="tab" aria-selected="true" data-inspector-tab="overview">概览</button>
+            <button class="u416-tab" type="button" role="tab" aria-selected="false" tabindex="-1" data-inspector-tab="tools">工具</button>
+            <button class="u416-tab" type="button" role="tab" aria-selected="false" tabindex="-1" data-inspector-tab="meta">信息</button>
+          </div>
+          <div class="u416-pv inspector-pv">
+            <section class="u416-pn inspector-pn is-on" data-inspector-panel="overview" role="tabpanel" tabindex="0" id="inspectorOverview"></section>
+            <section class="u416-pn inspector-pn" data-inspector-panel="tools" role="tabpanel" tabindex="0" id="inspectorTools"></section>
+            <section class="u416-pn inspector-pn" data-inspector-panel="meta" role="tabpanel" tabindex="0" id="inspectorMeta"></section>
+          </div>
+        </div>
+      </div>
+
+      <div class="overlay-backdrop" id="drawerBackdrop" hidden></div>
+
+      <!-- Lucian UX/UI Prompt #046 · Command palette · adapted for sessions and desktop commands -->
+      <div class="palette-layer" id="paletteLayer" hidden>
+        <div class="ux u046 app-palette is-closed" id="commandPalette">
+          <div class="u046-pal">
+            <label class="u046-field">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+              <input class="u046-in" id="paletteInput" type="text" role="combobox" aria-expanded="true" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="搜索会话或输入命令…" aria-label="搜索会话和命令" />
+              <kbd class="u046-kbd u046-key">esc</kbd>
+            </label>
+            <div class="u046-body"><span class="u046-hl" aria-hidden="true"></span><ul class="u046-list" id="paletteList" role="listbox" aria-label="会话和命令"></ul></div>
+            <div class="u046-foot" aria-hidden="true">
+              <span><kbd class="u046-kbd">↑↓</kbd>移动</span>
+              <span><kbd class="u046-kbd">↵</kbd>执行</span>
+              <span class="u046-done" id="paletteDone"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-layer" id="newSessionModal" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="newSessionTitle">
+          <div class="modal-head">
+            <div>
+              <span class="eyebrow">NEW SESSION</span>
+              <h2 id="newSessionTitle">新建 Claude Code 会话</h2>
+              <p>选择代码项目目录。新会话与 Anyplane 手机端使用同一套 Claude Code 环境。</p>
+            </div>
+            <button type="button" class="icon-btn" id="newSessionClose" aria-label="关闭新建会话">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+            </button>
+          </div>
+          <div class="directory-input-row">
+            <label for="newSessionCwd">项目目录</label>
+            <div class="directory-input-wrap">
+              <input type="text" id="newSessionCwd" spellcheck="false" placeholder="例如 D:\projects\my-app" autocomplete="off" />
+              <button type="button" id="directoryGoBtn">打开</button>
+            </div>
+          </div>
+          <div class="directory-quick" id="directoryQuick"></div>
+          <div class="directory-browser" id="directoryBrowser" aria-live="polite"></div>
+          <div class="modal-error" id="newSessionError" role="alert" hidden></div>
+          <div class="modal-foot">
+            <span id="newSessionHint">可在上方直接粘贴目录，或从列表中逐级选择。</span>
+            <button type="button" class="modal-secondary" id="newSessionCancel">取消</button>
+            <button type="button" class="modal-primary" id="newSessionCreate">在此目录新建会话</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="inline-rename-layer" id="renameLayer" hidden>
+        <form class="rename-card" id="renameForm">
+          <label for="renameInput"><span class="eyebrow">RENAME SESSION</span><b>重命名当前会话</b></label>
+          <input id="renameInput" type="text" maxlength="120" autocomplete="off" spellcheck="false" />
+          <div class="rename-actions">
+            <button type="button" class="modal-secondary" id="renameCancel">取消</button>
+            <button type="submit" class="modal-primary">保存名称</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="row-menu" id="rowMenu" role="menu" hidden>
+        <button type="button" role="menuitem" data-row-action="rename">重命名</button>
+        <button type="button" role="menuitem" data-row-action="archive" class="danger">归档</button>
+      </div>
+
+      <!-- Lucian UX/UI Prompt #435 · Toast notifications · adapted for desktop feedback and undo -->
+      <div class="ux u435 toast-root" id="toastRoot">
+        <section class="u435-rg" id="toastRegion" aria-label="通知"></section>
+        <p class="u435-live" id="toastLive" role="status"></p>
+      </div>
+
+      <div class="sr-only" id="appLive" aria-live="polite"></div>
+    </div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

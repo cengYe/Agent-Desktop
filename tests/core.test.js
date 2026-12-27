@@ -1,0 +1,157 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  approvalDecision,
+  approvalPreview,
+  cleanLiveUserText,
+  collectTools,
+  createHistoryAccumulator,
+  filterSessions,
+  formatToolInput,
+  formatTokens,
+  groupSessions,
+  ingestHistoryPage,
+  normalizeToolCommand,
+  renderMarkdown,
+  summarizeTool,
+  updateToolResult,
+} from '../public/core.js'
+
+describe('markdown renderer', () => {
+  test('escapes raw HTML and blocks unsafe links', () => {
+    const html = renderMarkdown('<script>alert(1)</script> [bad](javascript:alert(1))')
+    expect(html).not.toContain('<script>')
+    expect(html).toContain('&lt;script&gt;')
+    expect(html).not.toContain('href="javascript:')
+    expect(html).toContain('bad')
+  })
+
+  test('renders code blocks with the Lucian copy control', () => {
+    const html = renderMarkdown('Before\n\n```ts\nconst n = 1 < 2\n```\n\nAfter')
+    expect(html).toContain('ux u008 code-copy')
+    expect(html).toContain('<em>ts</em>')
+    expect(html).toContain('const n = 1 &lt; 2')
+    expect(html).toContain('u008-btn')
+  })
+
+  test('renders headings, lists, tables and task items', () => {
+    const html = renderMarkdown('## Plan\n\n- [x] Done\n- [ ] Next\n\n| A | B |\n| --- | --- |\n| 1 | 2 |')
+    expect(html).toContain('<h2>Plan</h2>')
+    expect(html).toContain('task-item is-done')
+    expect(html).toContain('<table>')
+    expect(html).toContain('<td>2</td>')
+  })
+})
+
+describe('tool formatting', () => {
+  test('unwraps PowerShell -Command for concise display', () => {
+    const command = normalizeToolCommand('powershell.exe -NoProfile -Command "Get-ChildItem -Force"')
+    expect(command).toBe('Get-ChildItem -Force')
+  })
+
+  test('summarizes common Claude Code tools', () => {
+    expect(summarizeTool('Bash', { command: 'git status --short' })).toBe('git status --short')
+    expect(summarizeTool('Read', { file_path: 'src/index.ts' })).toBe('src/index.ts')
+    expect(summarizeTool('Agent', { description: 'Inspect tests' })).toBe('Inspect tests')
+    expect(formatToolInput('Edit', { file_path: 'a.txt', old_string: 'a', new_string: 'b' })).toContain('+++ 新')
+  })
+})
+
+describe('user message cleanup', () => {
+  test('does not duplicate ordinary user text', () => {
+    expect(cleanLiveUserText('hello world').plain).toBe('hello world')
+  })
+
+  test('extracts slash commands and strips system reminders', () => {
+    const parsed = cleanLiveUserText('<system-reminder>hidden</system-reminder><command-name>/model</command-name><command-args>sonnet</command-args>')
+    expect(parsed.plain).toBe('sonnet')
+    expect(parsed.tags).toEqual([{ kind: 'command', text: '/model' }])
+  })
+})
+
+describe('history normalization', () => {
+  test('pairs a tool result that arrives in a later user message', () => {
+    const accumulator = createHistoryAccumulator()
+    ingestHistoryPage(accumulator, [
+      {
+        uuid: 'assistant-1',
+        role: 'assistant',
+        timestamp: '2026-12-27T04:00:00.000Z',
+        blocks: [{ kind: 'tool_use', id: 'tool-1', name: 'Bash', input: { command: 'pwd' } }],
+      },
+      {
+        uuid: 'user-result',
+        role: 'user',
+        blocks: [{ kind: 'tool_result', id: 'tool-1', text: 'D:\\work', isError: false }],
+      },
+    ])
+    expect(accumulator.messages).toHaveLength(1)
+    const tool = accumulator.messages[0].blocks[0]
+    expect(tool.kind).toBe('tool')
+    expect(tool.pending).toBe(false)
+    expect(tool.resultText).toBe('D:\\work')
+  })
+
+  test('pairs a prepended older tool_use with a result already present in the newer page', () => {
+    const accumulator = createHistoryAccumulator()
+    ingestHistoryPage(accumulator, [
+      { uuid: 'user-result', role: 'user', blocks: [{ kind: 'tool_result', id: 'tool-boundary', text: 'ok', isError: false }] },
+    ])
+    expect(accumulator.pendingResults.has('tool-boundary')).toBe(true)
+
+    // First page in time order must still be prepended because the prepend flag models an older page.
+    ingestHistoryPage(accumulator, [
+      { uuid: 'assistant-old', role: 'assistant', blocks: [{ kind: 'tool_use', id: 'tool-boundary', name: 'Read', input: { file_path: 'x' } }] },
+    ], { prepend: true })
+    expect(accumulator.messages).toHaveLength(1)
+    expect(accumulator.messages[0].blocks[0].resultText).toBe('ok')
+    expect(accumulator.messages[0].blocks[0].pending).toBe(false)
+    expect(accumulator.pendingResults.size).toBe(0)
+  })
+
+  test('pairs live partial tool results and reports tool state', () => {
+    const messages = [{ id: 'm', role: 'assistant', blocks: [{ kind: 'tool', id: 't', name: 'Bash', input: { command: 'ls' }, pending: true }] }]
+    const first = updateToolResult(messages, 't', 'line 1', false, true)
+    expect(first.paired).toBe(true)
+    expect(first.messages[0].blocks[0].pending).toBe(true)
+    const second = updateToolResult(first.messages, 't', '\nline 2', false, true)
+    expect(second.messages[0].blocks[0].resultText).toBe('line 1\nline 2')
+    const tools = collectTools(second.messages)
+    expect(tools[0].pending).toBe(true)
+    expect(tools[0].summary).toBe('ls')
+  })
+})
+
+describe('session grouping and approvals', () => {
+  const now = new Date('2026-12-27T12:00:00+08:00').getTime()
+  const sessions = [
+    { key: 'a', backend: 'claude', title: 'Today', cwd: 'D:\\app', mtime: now - 60_000 },
+    { key: 'b', backend: 'claude', title: 'Yesterday', cwd: 'D:\\site', mtime: now - 25 * 3_600_000 },
+    { key: 'c', backend: 'codex', title: 'Old codex', cwd: 'D:\\old', mtime: now - 10 * 86_400_000 },
+  ]
+
+  test('filters Claude Code sessions by default and searches paths', () => {
+    expect(filterSessions(sessions, 'claude', '').map((item) => item.key)).toEqual(['a', 'b'])
+    expect(filterSessions(sessions, 'all', 'site').map((item) => item.key)).toEqual(['b'])
+  })
+
+  test('groups sessions into today, yesterday, week and older buckets', () => {
+    const groups = groupSessions(sessions, now)
+    expect(groups.map((group) => group.id)).toEqual(['today', 'yesterday', 'older'])
+    expect(groups[0].items[0].key).toBe('a')
+  })
+
+  test('creates Anyplane-compatible approval decisions', () => {
+    const approval = { requestId: 'r', toolName: 'Bash', input: { command: 'npm test' } }
+    expect(approvalDecision(approval, 'allow', false)).toEqual({ behavior: 'allow', updatedInput: approval.input })
+    expect(approvalDecision(approval, 'allow', true)).toEqual({ behavior: 'allow', updatedInput: approval.input, rememberTool: true })
+    expect(approvalDecision(approval, 'deny')).toMatchObject({ behavior: 'deny' })
+    expect(approvalPreview({ ...approval, input: { ...approval.input, reason: 'run tests' } })).toBe('npm test')
+  })
+
+  test('formats token counts compactly', () => {
+    expect(formatTokens(999)).toBe('999')
+    expect(formatTokens(12_345)).toBe('12.3k')
+    expect(formatTokens(996_147)).toBe('996.1k')
+    expect(formatTokens(1_200_000)).toBe('1.2M')
+  })
+})
