@@ -8,6 +8,6 @@
   <g clip-path="url(#tile)">
     <path d="M14.5 22.5 26 34 14.5 45.5" fill="none" stroke="#ffffff" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M30 45.5h12.5" fill="none" stroke="#ffffff" stroke-width="5.6" stroke-linecap="round"/>
-    <path d="M52.00 7.54Q52.58 11.42 56.46 12.00Q52.58 12.58 52.00 16.46Q51.42 12.58 47.54 12.00Q51.42 11.42 52.00 7.54Z" fill="#fde047"/>
+    <path d="M56.00 3.54Q56.58 7.42 60.46 8.00Q56.58 8.58 56.00 12.46Q55.42 8.58 51.54 8.00Q55.42 7.42 56.00 3.54Z" fill="#fde047"/>
   </g>
 </svg>
