@@ -14,14 +14,57 @@ function Test-AgentDesktop {
   }
 }
 
+function Resolve-BunExecutable {
+  $candidates = New-Object System.Collections.Generic.List[string]
+  if ($env:AGENT_DESKTOP_BUN_PATH) {
+    $candidates.Add($env:AGENT_DESKTOP_BUN_PATH)
+  }
+  $bunCommands = @(Get-Command bun -All -ErrorAction SilentlyContinue)
+  foreach ($command in $bunCommands) {
+    if ($command.Source -and $command.Source -match '\.exe$') {
+      $candidates.Add($command.Source)
+    }
+  }
+  foreach ($command in $bunCommands) {
+    if (-not $command.Source) { continue }
+    $dir = Split-Path -Parent $command.Source
+    if (-not $dir) { continue }
+    $candidates.Add((Join-Path $dir 'node_modules\bun\bin\bun.exe'))
+    $parent = Split-Path -Parent $dir
+    if ($parent) {
+      $candidates.Add((Join-Path $parent 'node_modules\bun\bin\bun.exe'))
+    }
+  }
+  $candidates.Add((Join-Path $env:USERPROFILE '.bun\bin\bun.exe'))
+  if ($env:BUN_INSTALL) {
+    $candidates.Add((Join-Path $env:BUN_INSTALL 'bin\bun.exe'))
+  }
+  if ($env:APPDATA) {
+    $candidates.Add((Join-Path $env:APPDATA 'npm\node_modules\bun\bin\bun.exe'))
+  }
+  foreach ($candidate in $candidates) {
+    if ($candidate -and $candidate -match '\.exe$' -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+      return (Resolve-Path -LiteralPath $candidate).Path
+    }
+  }
+  return $null
+}
+
 if (-not (Test-AgentDesktop)) {
-  $bunCommand = Get-Command bun -ErrorAction SilentlyContinue
-  $bun = if ($bunCommand) { $bunCommand.Source } else { Join-Path $env:USERPROFILE '.bun\bin\bun.exe' }
-  if (-not $bun -or -not (Test-Path -LiteralPath $bun)) {
+  $bun = Resolve-BunExecutable
+  if (-not $bun) {
+    $shims = @(Get-Command bun -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -and $_.Source -match '\.(ps1|cmd|bat)$' })
+    if ($shims.Count -gt 0) {
+      throw "Bun was found only as a script shim ($($shims[0].Source)), not bun.exe. Reinstall Bun with 'npm install -g bun' or the official installer from https://bun.sh, then run this launcher again."
+    }
     throw 'Bun was not found. Install Bun 1.4+ first, then run this launcher again.'
   }
 
-  $server = Start-Process -FilePath $bun -ArgumentList @('run', 'server.ts') -WorkingDirectory $root -WindowStyle Hidden -PassThru
+  $logFile = Join-Path $root '.agent-desktop-server.log'
+  $errLog = Join-Path $root '.agent-desktop-server.err.log'
+  try { Remove-Item -LiteralPath $logFile -Force -ErrorAction SilentlyContinue } catch {}
+  try { Remove-Item -LiteralPath $errLog -Force -ErrorAction SilentlyContinue } catch {}
+  $server = Start-Process -FilePath $bun -ArgumentList @('run', 'server.ts') -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $logFile -RedirectStandardError $errLog -PassThru
   Set-Content -LiteralPath $pidFile -Value $server.Id -Encoding ascii
 
   $ready = $false
@@ -33,7 +76,7 @@ if (-not (Test-AgentDesktop)) {
     }
   }
   if (-not $ready) {
-    throw "Agent-Desktop server did not become ready on port $port. Run bun run server.ts in this folder to inspect the error."
+    throw "Agent-Desktop server did not become ready on port $port. Check $errLog or run '$bun' run server.ts in this folder to inspect the error."
   }
 }
 

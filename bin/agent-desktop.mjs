@@ -51,8 +51,14 @@ function findExecutable(names, knownPaths = []) {
 
 function findBun() {
   if (typeof globalThis.Bun !== 'undefined') return process.execPath
+  if (process.env.AGENT_DESKTOP_BUN_PATH && existsSync(process.env.AGENT_DESKTOP_BUN_PATH)) return process.env.AGENT_DESKTOP_BUN_PATH
   if (IS_WIN) {
     const names = ['bun.exe', 'bun.cmd', 'bun.bat']
+    const known = [
+      join(homedir(), '.bun', 'bin', 'bun.exe'),
+      ...(process.env.BUN_INSTALL ? [join(process.env.BUN_INSTALL, 'bin', 'bun.exe')] : []),
+      ...(process.env.APPDATA ? [join(process.env.APPDATA, 'npm', 'node_modules', 'bun', 'bin', 'bun.exe')] : []),
+    ]
     const dirs = (process.env.PATH || '').split(delimiter).filter(Boolean)
     for (const directory of dirs) {
       const exe = join(directory, 'bun.exe')
@@ -60,7 +66,7 @@ function findBun() {
       const nested = join(directory, 'node_modules', 'bun', 'bin', 'bun.exe')
       if (existsSync(nested)) return nested
     }
-    return findExecutable(names, [join(homedir(), '.bun', 'bin', 'bun.exe')])
+    return findExecutable(names, known)
   }
   return findExecutable(['bun'], [join(homedir(), '.bun', 'bin', 'bun'), '/usr/local/bin/bun', '/opt/homebrew/bin/bun'])
 }
