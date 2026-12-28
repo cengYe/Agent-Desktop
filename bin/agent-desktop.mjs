@@ -14,7 +14,7 @@ const IS_WIN = process.platform === 'win32'
 
 const HELP = `Agent-Desktop ${PACKAGE.version}
 
-桌面优先的 CCode 图形操作台，复用本机 Anyplane 的会话与 CCode 运行能力。
+桌面优先的本地 CCode / Codex 图形操作台，内置引擎直接驱动本机已安装的 claude 与 codex CLI。
 
 用法:
   agent-desktop [选项]
@@ -26,15 +26,14 @@ const HELP = `Agent-Desktop ${PACKAGE.version}
   --no-open              只启动服务，不自动打开桌面窗口
   -p, --port <端口>       Agent-Desktop 监听端口（默认 7481）
   --host <地址>           监听地址（默认 127.0.0.1，仅本机）
-  --anyplane-url <URL>    自定义 Anyplane 服务地址（默认读取配置或 7480）
 
 首次使用:
   npm install -g bun
   npm install -g agent-desktop
   agent-desktop
 
-agent-desktop 会随依赖安装 anyplane ^0.3.3（0.3.x）。
-也可以先运行 agent-desktop doctor 检查 Bun、内置 Anyplane、配置文件和连接状态。`
+运行前请确认本机已安装并登录 Claude Code（claude）和/或 Codex（codex）CLI。
+也可以先运行 agent-desktop doctor 检查 Bun、claude/codex CLI 与本地服务状态。`
 
 function findExecutable(names, knownPaths = []) {
   for (const candidate of knownPaths) {
@@ -66,44 +65,26 @@ function findBun() {
   return findExecutable(['bun'], [join(homedir(), '.bun', 'bin', 'bun'), '/usr/local/bin/bun', '/opt/homebrew/bin/bun'])
 }
 
-function findAnyplane() {
-  if (IS_WIN) {
-    return findExecutable(['anyplane.cmd', 'anyplane.exe', 'anyplane.ps1'], [
-      join(PACKAGE_ROOT, 'node_modules', '.bin', 'anyplane.cmd'),
-      join(homedir(), 'AppData', 'Roaming', 'npm', 'anyplane.cmd'),
-      join(homedir(), '.bun', 'bin', 'anyplane.exe'),
-    ])
-  }
-  return findExecutable(['anyplane'], [
-    join(PACKAGE_ROOT, 'node_modules', '.bin', 'anyplane'),
-    join(homedir(), '.bun', 'bin', 'anyplane'),
-    '/usr/local/bin/anyplane',
-  ])
+function findClaude() {
+  if (process.env.AGENT_DESKTOP_CLAUDE_PATH) return process.env.AGENT_DESKTOP_CLAUDE_PATH
+  return IS_WIN
+    ? findExecutable(['claude.exe', 'claude.cmd', 'claude'], [join(homedir(), '.local', 'bin', 'claude.exe')])
+    : findExecutable(['claude'], [join(homedir(), '.local', 'bin', 'claude')])
 }
 
-function readAnyplaneConfig() {
-  const candidates = [
-    process.env.ANYPLANE_CONFIG_FILE,
-    join(process.cwd(), 'anyplane.config.json'),
-    join(homedir(), '.anyplane', 'config.json'),
-  ].filter(Boolean)
-  for (const file of candidates) {
-    if (!existsSync(file)) continue
-    try {
-      return { file, config: JSON.parse(readFileSync(file, 'utf8')) }
-    } catch {
-      return { file, config: {} }
-    }
-  }
-  return { file: null, config: {} }
+function findCodex() {
+  if (process.env.AGENT_DESKTOP_CODEX_PATH) return process.env.AGENT_DESKTOP_CODEX_PATH
+  return IS_WIN
+    ? findExecutable(['codex.exe', 'codex.cmd', 'codex'], [join(homedir(), '.bun', 'bin', 'codex.exe')])
+    : findExecutable(['codex'], [join(homedir(), '.bun', 'bin', 'codex')])
 }
 
 function runVersion(executable, args = ['--version']) {
   if (!executable) return null
   try {
     const result = IS_WIN && /\.(cmd|bat)$/i.test(executable)
-      ? spawnSync('cmd.exe', ['/d', '/s', '/c', `"${executable}" ${args.join(' ')}`], { encoding: 'utf8', windowsHide: true })
-      : spawnSync(executable, args, { encoding: 'utf8', windowsHide: true })
+      ? spawnSync('cmd.exe', ['/d', '/s', '/c', `"${executable}" ${args.join(' ')}`], { encoding: 'utf8', windowsHide: true, timeout: 8000 })
+      : spawnSync(executable, args, { encoding: 'utf8', windowsHide: true, timeout: 8000 })
     return result.status === 0 ? result.stdout.trim().split(/\r?\n/)[0] : null
   } catch {
     return null
@@ -120,38 +101,27 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 1800) {
 
 async function doctor(env) {
   const bun = findBun()
-  const anyplane = findAnyplane()
-  const { file: configFile, config } = readAnyplaneConfig()
-  const token = env.ANYPLANE_TOKEN || config.authToken || ''
+  const claude = findClaude()
+  const codex = findCodex()
   const port = Number(env.AGENT_DESKTOP_PORT || 7481)
-  const backendUrl = (env.ANYPLANE_URL || `http://127.0.0.1:${config.port || 7480}`).replace(/\/+$/, '')
-  const headers = token ? { authorization: `Bearer ${token}` } : {}
 
-  console.log(`Agent-Desktop ${PACKAGE.version} (adapter: anyplane 0.3.x)`)
+  console.log(`Agent-Desktop ${PACKAGE.version} (adapter: local engine (claude + codex))`)
   console.log(`  Node:      ${process.version}`)
   console.log(`  Bun:       ${bun ? `${runVersion(bun) || 'found'} (${bun})` : 'NOT FOUND — install Bun 1.4+ first'}`)
-  let anyplaneVersion = ''
-  const bundledPackage = join(PACKAGE_ROOT, 'node_modules', 'anyplane', 'package.json')
-  if (anyplane && existsSync(bundledPackage)) {
-    try {
-      anyplaneVersion = `v${JSON.parse(readFileSync(bundledPackage, 'utf8')).version}`
-    } catch {}
-  }
-  if (!anyplaneVersion && anyplane) anyplaneVersion = runVersion(anyplane) || ''
-  console.log(`  Anyplane:  ${anyplane ? `${anyplaneVersion ? `${anyplaneVersion} ` : ''}(${anyplane})` : 'NOT FOUND — reinstall agent-desktop or run: npm install -g anyplane'}`)
-  console.log(`  Config:    ${configFile || 'not found (defaults will be used)'}`)
-  console.log(`  Token:     ${token ? 'configured (hidden)' : 'not configured'}`)
+  console.log(`  Claude:    ${claude ? `${runVersion(claude) || 'found'} (${claude})` : 'NOT FOUND — install/login to Claude Code CLI first'}`)
+  console.log(`  Codex:     ${codex ? `${runVersion(codex) || 'found'} (${codex})` : 'not found (Codex backend unavailable)'}`)
 
   const deskResponse = await fetchWithTimeout(`http://127.0.0.1:${port}/__desk/health`)
-  console.log(`  Desk:      ${deskResponse?.ok ? `running at http://127.0.0.1:${port}/` : `not running on ${port}`}`)
+  if (!deskResponse) {
+    console.log(`  Desk:      not running on ${port}`)
+  } else if (deskResponse.ok) {
+    const health = await deskResponse.json().catch(() => ({}))
+    console.log(`  Desk:      running at http://127.0.0.1:${port}/ (adapter: ${health.adapterFor || 'unknown'})`)
+  } else {
+    console.log(`  Desk:      port ${port} returned HTTP ${deskResponse.status}`)
+  }
 
-  const backendResponse = await fetchWithTimeout(`${backendUrl}/api/config`, { headers })
-  if (!backendResponse) console.log(`  Anyplane:  ${backendUrl} unreachable`)
-  else if (backendResponse.ok) console.log(`  Anyplane:  ${backendUrl} reachable and authorized`)
-  else if (backendResponse.status === 401) console.log(`  Anyplane:  ${backendUrl} reachable, but the token is missing or invalid`)
-  else console.log(`  Anyplane:  ${backendUrl} returned HTTP ${backendResponse.status}`)
-
-  return (bun && anyplane && backendResponse?.ok) ? 0 : 1
+  return (bun && claude) ? 0 : 1
 }
 
 function parseLaunchArgs(rawArgs, baseEnv) {
@@ -173,11 +143,6 @@ function parseLaunchArgs(rawArgs, baseEnv) {
       const value = rawArgs[index + 1]
       if (!value) throw new Error('缺少 --host 参数值')
       env.AGENT_DESKTOP_HOST = value
-      index += 1
-    } else if (arg === '--anyplane-url') {
-      const value = rawArgs[index + 1]
-      if (!value) throw new Error('缺少 --anyplane-url 参数值')
-      env.ANYPLANE_URL = value
       index += 1
     } else {
       throw new Error(`未知参数: ${arg}`)

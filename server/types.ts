@@ -1,0 +1,136 @@
+export type BackendName = 'claude' | 'codex'
+
+export interface HistoryBlock {
+  kind: 'text' | 'thinking' | 'tool_use' | 'tool_result' | 'image'
+  text?: string
+  name?: string
+  id?: string
+  input?: unknown
+  isError?: boolean
+  src?: string
+}
+
+export interface HistoryMessage {
+  uuid?: string
+  role: 'user' | 'assistant' | 'system'
+  subtype?: string
+  blocks: HistoryBlock[]
+  timestamp?: string
+  isMeta?: boolean
+  compactMeta?: { trigger?: string; preTokens?: number; postTokens?: number; summary?: string }
+  rewindable?: boolean
+}
+
+export interface CliMessage {
+  type: string
+  subtype?: string
+  session_id?: string
+  uuid?: string
+  message?: unknown
+  request_id?: string
+  request?: { subtype: string; [k: string]: unknown }
+  response?: unknown
+  [k: string]: unknown
+}
+
+export interface HistoryPage {
+  messages: HistoryMessage[]
+  fileBytes: number
+  hasMore: boolean
+  nextBefore?: number
+}
+
+export interface ApprovalDecision {
+  behavior: 'allow' | 'deny'
+  updatedInput?: unknown
+  message?: string
+  rememberTool?: boolean
+  updatedPermissions?: unknown
+}
+
+export interface PendingApproval {
+  requestId: string
+  toolName: string
+  input: unknown
+  outsidePath?: string
+}
+
+export interface SessionState {
+  spawned: boolean
+  busy: boolean
+  waiting: boolean
+  sessionState: 'idle' | 'running' | 'requires_action'
+  sessionId?: string
+  clients: number
+  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; reasoningTokens?: number }
+  context?: {
+    usedTokens: number
+    windowSize: number
+    outputTokens: number
+    inputTokens: number
+    cacheReadTokens: number
+    cacheWriteTokens: number
+    reasoningTokens?: number
+  }
+  permissionMode?: string
+  effort?: string
+  pendingApprovalIds: string[]
+  activeTaskCount?: number
+  activeTasks?: unknown[]
+  slashCommands?: Array<{ name: string; description?: string }>
+  model?: string
+  tailing?: boolean
+  liveStatus?: string
+  goal?: unknown
+  exited?: boolean
+  exitCode?: number
+  capabilities?: Record<string, unknown>
+}
+
+export interface SessionRow {
+  key: string
+  sessionId: string
+  slug: string
+  cwd?: string
+  title?: string
+  lastPrompt?: string
+  mtime: number
+  sizeBytes: number
+  status: 'busy' | 'idle' | 'waiting' | 'offline'
+  live?: { pid: number; startedAt?: string; kind?: string }
+  backend: BackendName
+  gitBranch?: string
+  dirExists?: boolean
+  managed: SessionState
+}
+
+export interface Capabilities {
+  fileCheckpoint: boolean
+  branch: boolean
+  tailer: boolean
+  aiTitle: boolean
+  externalGate: boolean
+  modelCatalog: boolean
+  queries: string[]
+}
+
+export const CAPABILITIES: Record<BackendName, Capabilities> = {
+  claude: {
+    fileCheckpoint: false,
+    branch: true,
+    tailer: true,
+    aiTitle: false,
+    externalGate: false,
+    modelCatalog: false,
+    queries: ['get_context_usage', 'mcp_status', 'get_settings'],
+  },
+  codex: {
+    fileCheckpoint: false,
+    branch: false,
+    tailer: false,
+    aiTitle: false,
+    externalGate: false,
+    modelCatalog: true,
+    queries: ['mcp_status'],
+  },
+}

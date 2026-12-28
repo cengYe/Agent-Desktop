@@ -23,8 +23,17 @@
     <div id="app" class="app-shell ux">
       <div id="connectionBanner" class="connection-banner" role="status" hidden>
         <span class="connection-banner-dot" aria-hidden="true"></span>
-        <span id="connectionBannerText">正在连接 Anyplane…</span>
+        <span id="connectionBannerText">正在连接本地引擎…</span>
         <button type="button" id="connectionRetry" class="connection-banner-btn">重新连接</button>
+      </div>
+      <div id="dropOverlay" class="drop-overlay" hidden>
+        <div class="drop-overlay-card">
+          <span class="drop-overlay-ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 16V5M7 9.5 12 4.5l5 5M4.5 15v3.5A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
+          </span>
+          <b>松开以添加图片或文档</b>
+          <small>支持多个文件 · 文档会自动提取文本供会话读取</small>
+        </div>
       </div>
 
       <div class="workspace" id="workspace">
@@ -83,7 +92,7 @@
               <div id="sessionListLoading" class="u417-empty u417-lb">
                 <span class="spinner" aria-hidden="true"></span>
                 <b>正在读取历史会话</b>
-                <small>来自 Anyplane 的本地会话索引</small>
+                <small>来自本机的历史会话索引</small>
               </div>
             </div>
 
@@ -91,7 +100,7 @@
               <div class="u417-service">
                 <i id="backendDot" class="service-dot" aria-hidden="true"></i>
                 <span>
-                  <b id="backendLabel">Anyplane</b>
+                  <b id="backendLabel">本地引擎</b>
                   <small id="backendSub">正在检查连接</small>
                 </span>
               </div>
@@ -203,10 +212,10 @@
                   <div class="attachment-tray" id="attachmentTray" hidden></div>
                   <textarea class="u452-ta composer-ta" id="promptInput" rows="1" aria-label="发送给 AI Agent 的指令" placeholder="向 CCode 或 Codex 发送指令… Enter 发送，Shift+Enter 换行" spellcheck="false"></textarea>
                   <div class="u452-bar composer-bar">
-                    <button type="button" class="u452-add" id="attachBtn" aria-label="添加图片" title="添加图片（也可在输入框直接 Ctrl+V 粘贴）">
+                    <button type="button" class="u452-add" id="attachBtn" aria-label="添加图片或文件" title="添加图片或文件（支持拖拽文件到窗口，输入框内 Ctrl+V 粘贴图片）">
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
                     </button>
-                    <input type="file" id="imageInput" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden />
+                    <input type="file" id="imageInput" accept="image/png,image/jpeg,image/gif,image/webp,.md,.markdown,.txt,.csv,.tsv,.json,.yaml,.yml,.xml,.html,.htm,.log,.docx,.xlsx,.pdf" multiple hidden />
                     <button type="button" class="u452-md" id="modelPill" aria-label="选择模型" aria-haspopup="listbox" aria-expanded="false" title="切换模型">
                       <span class="u452-mv"><b id="modelLabel">自动</b></span>
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
@@ -231,7 +240,7 @@
                 <p class="u452-live" id="composerLive" role="status"></p>
               </div>
               <div class="composer-footnote" id="composerFootnote">
-                <span><i class="foot-dot" aria-hidden="true"></i>本机执行 · 与手机端实时同步</span>
+                <span><i class="foot-dot" aria-hidden="true"></i>本机执行 · 仅监听 127.0.0.1</span>
                 <span id="sendModeHint">忙碌时输入内容回车会排队发送</span>
               </div>
             </div>
@@ -290,7 +299,7 @@
             <div>
               <span class="eyebrow">NEW SESSION</span>
               <h2 id="newSessionTitle">新建 AI 会话</h2>
-              <p>选择 CCode 或 Codex 后端及项目目录。新会话与 Anyplane 手机端共享同一套环境。</p>
+              <p>选择 CCode 或 Codex 后端及项目目录。所有会话仅在本机运行，直接驱动已安装的 CLI。</p>
             </div>
             <button type="button" class="icon-btn" id="newSessionClose" aria-label="关闭新建会话">
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>

@@ -189,6 +189,28 @@ function shorten(value, max = 90) {
   return text.length > max ? `${text.slice(0, max).trimEnd()}…` : text
 }
 
+const TOOL_DISPLAY_NAMES = {
+  Bash: '运行命令',
+  Read: '读取文件',
+  Edit: '编辑文件',
+  Write: '写入文件',
+  NotebookEdit: '编辑笔记本',
+  Glob: '查找文件',
+  Grep: '搜索内容',
+  WebSearch: '搜索网页',
+  WebFetch: '读取网页',
+  ToolSearch: '选择工具',
+  TodoWrite: '更新待办',
+  Agent: '子代理',
+  Task: '子代理',
+  AskUserQuestion: '询问问题',
+}
+
+export function toolDisplayName(name) {
+  const key = String(name || '')
+  return TOOL_DISPLAY_NAMES[key] || key || '工具'
+}
+
 export function summarizeTool(name, input) {
   const data = input && typeof input === 'object' ? input : {}
   switch (name) {
@@ -209,6 +231,14 @@ export function summarizeTool(name, input) {
       return shorten(data.query || '网络搜索', 90)
     case 'WebFetch':
       return shorten(data.url || '读取网页', 90)
+    case 'ToolSearch': {
+      const query = typeof data.query === 'string' ? data.query : ''
+      if (query.startsWith('select:')) {
+        const names = query.slice(7).split(',').map((item) => item.trim()).filter(Boolean)
+        return shorten(names.join('、'), 90)
+      }
+      return shorten(query || '查找工具', 90)
+    }
     case 'Agent':
     case 'Task':
       return shorten(data.description || '子代理任务', 90)
@@ -646,10 +676,18 @@ export function userTextOf(message) {
 
 export function cleanLiveUserText(text) {
   let value = String(text || '')
+  const tags = []
+  value = value.replace(/<agent-desktop-attachments>([\s\S]*?)<\/agent-desktop-attachments>/g, (_, inside) => {
+    const pattern = /^\[附件 \d+\]\s+(.+?)\s+\(([^()]+)\)\s*$/gm
+    let match
+    while ((match = pattern.exec(inside))) {
+      tags.push({ kind: 'file', name: match[1].trim(), size: match[2].trim() })
+    }
+    return ''
+  })
   const interrupted = value.includes('[Request interrupted by user]')
   value = value.replace('[Request interrupted by user]', '')
   value = value.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
-  const tags = []
   let cursor = 0
   const pattern = /<(command-name|command-message|command-args|local-command-stdout|local-command-stderr)>([\s\S]*?)<\/\1>/g
   let match

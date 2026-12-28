@@ -1,8 +1,8 @@
 /*
- * Live end-to-end check against the local Anyplane backend.
+ * Live end-to-end check against the embedded local engine.
  * Creates a temporary CCode session, requests one harmless Bash echo, verifies
- * cross-client approval/realtime sync, checks persisted history on a phone-width
- * page, then renames and archives the temporary session.
+ * realtime output and persisted history in a second browser context, then
+ * attempts to rename and archive the temporary session.
  */
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -29,7 +29,10 @@ async function waitForListedSession(page, key, timeoutMs = 20_000) {
 }
 
 async function main() {
-  const browser = await chromium.launch({ headless: true })
+  const browser = await chromium.launch({
+    headless: true,
+    ...(process.env.PLAYWRIGHT_CHROMIUM_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } : {}),
+  })
   const issues = []
   const watch = (page, label) => {
     page.on('console', (message) => {
@@ -38,7 +41,7 @@ async function main() {
     page.on('pageerror', (error) => issues.push(`${label}:pageerror:${error.message}`))
   }
 
-  const desktopContext = await browser.newContext({ viewport: { width: 1440, height: 930 }, colorScheme: 'light' })
+  const desktopContext = await browser.newContext({ viewport: { width: 1440, height: 930 }, colorScheme: 'light', bypassCSP: true })
   const desktop = await desktopContext.newPage()
   watch(desktop, 'desktop')
   await desktop.goto(BASE_URL, { waitUntil: 'domcontentloaded' })
@@ -81,7 +84,7 @@ async function main() {
 
   let mobile = null
   if (sawApproval) {
-    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light' })
+    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light', bypassCSP: true })
     mobile = await mobileContext.newPage()
     watch(mobile, 'mobile')
     await mobile.goto(`${BASE_URL}/#session=${encodeURIComponent(runtime.key)}`, { waitUntil: 'domcontentloaded' })
@@ -109,7 +112,7 @@ async function main() {
   await desktop.screenshot({ path: path.join(OUTPUT_DIR, 'live-desktop.png') })
 
   if (!mobile) {
-    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light' })
+    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light', bypassCSP: true })
     mobile = await mobileContext.newPage()
     watch(mobile, 'mobile')
     await mobile.goto(`${BASE_URL}/#session=${encodeURIComponent(runtime.key)}`, { waitUntil: 'domcontentloaded' })
@@ -150,16 +153,15 @@ async function main() {
   assert.deepEqual(issues, [], `browser issues: ${issues.join(' | ')}`)
   await browser.close()
 
-  // Anyplane only allows CCode rename/archive after its process leaves the idle recycler.
-  // Cleanup is best effort and intentionally happens outside the browser so a pending server
-  // lifecycle does not look like a desktop UI console error.
-  let cleanup = 'deferred_anyplane_idle'
+  // The embedded engine keeps an idle Claude process alive while the desktop is open,
+  // so rename/archive may refuse with 409 until the process exits. Cleanup is best effort.
+  let cleanup = 'deferred_live_process'
   try {
     const listResponse = await fetch(`${BASE_URL}/api/sessions`)
     const sessions = await listResponse.json()
     const session = Array.isArray(sessions) ? sessions.find((item) => item.key === runtime.key) : null
     if (!session) cleanup = 'already_archived'
-    else if (!session.live && !session.managed?.spawned) {
+    else if (session.status !== 'busy') {
       const renameResponse = await fetch(`${BASE_URL}/api/sessions/rename`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -170,7 +172,7 @@ async function main() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ key: runtime.key }),
       })
-      cleanup = renameResponse.ok && archiveResponse.ok ? 'archived' : 'deferred_anyplane_idle'
+      cleanup = renameResponse.ok && archiveResponse.ok ? 'archived' : 'deferred_live_process'
     }
   } catch {}
   console.log('LIVE_SMOKE_OK', JSON.stringify({ sawApproval, sharedMobileClient: true, desktopState, cleanup }))

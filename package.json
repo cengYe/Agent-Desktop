@@ -1,7 +1,7 @@
 {
   "name": "agent-desktop",
-  "version": "1.0.4",
-  "description": "Desktop-first CCode control console with live sessions, history, tools and approvals via Anyplane.",
+  "version": "1.1.0",
+  "description": "Desktop-first local console for Claude Code and Codex with live sessions, history, tools and approvals via an embedded engine.",
   "type": "module",
   "bin": {
     "agent-desktop": "./bin/agent-desktop.mjs"
@@ -9,11 +9,11 @@
   "files": [
     "bin",
     "public",
+    "server",
     "server.ts",
     "README.md",
     "THIRD_PARTY_NOTICES.md",
     "LICENSE",
-    "docs",
     "start-desktop.ps1",
     "stop-desktop.ps1",
     "启动 Agent-Desktop.bat",
@@ -28,8 +28,9 @@
   },
   "keywords": [
     "ccode",
+    "claude-code",
+    "codex",
     "agent-desktop",
-    "anyplane",
     "desktop",
     "webui",
     "coding-agent"
@@ -46,9 +47,6 @@
   },
   "publishConfig": {
     "access": "public"
-  },
-  "dependencies": {
-    "anyplane": "^0.3.3"
   },
   "engines": {
     "node": ">=20.0.0",

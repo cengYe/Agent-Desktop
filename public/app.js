@@ -34,6 +34,7 @@ import {
   sessionMatches,
   statusDescription,
   summarizeTool,
+  toolDisplayName,
   updateToolResult,
   userTextOf,
   EFFORT_LABELS,
@@ -149,6 +150,7 @@ const els = {
   connectionBanner: $('#connectionBanner'),
   connectionBannerText: $('#connectionBannerText'),
   connectionRetry: $('#connectionRetry'),
+  dropOverlay: $('#dropOverlay'),
   appLive: $('#appLive'),
 }
 
@@ -174,7 +176,7 @@ const initialTheme = storedTheme === 'dark' || storedTheme === 'light'
 
 const state = {
   deskVersion: '1.0.4',
-  adapterFor: 'anyplane 0.3.x',
+  adapterFor: 'local engine (claude + codex)',
   backendReady: false,
   sessions: [],
   activeKey: null,
@@ -219,6 +221,13 @@ const state = {
   loadingHistory: false,
   pendingEvents: [],
   seen: new Set(),
+  viewEl: null,
+  viewKey: '',
+  viewRenderedCount: 0,
+  viewLastDay: '',
+  pendingToolCards: new Set(),
+  toolRefreshFrame: 0,
+  socketResume: false,
   draft: null,
   draftFrame: 0,
   inspectorFrame: 0,
@@ -233,6 +242,8 @@ const state = {
   inspectorTab: 0,
   followBottom: true,
   awayContent: false,
+  sessionOrder: new Map(),
+  sessionMetaSignatures: new Map(),
   sessionsRefreshTimer: 0,
   inspectorHydrateTimer: 0,
   toast: { toasts: [], open: false, paused: false },
@@ -240,6 +251,8 @@ const state = {
 }
 
 let toastSequence = 0
+const SESSION_VIEW_LIMIT = 8
+const sessionViews = new Map()
 
 function announce(message) {
   els.appLive.textContent = ''
@@ -272,16 +285,28 @@ async function api(path, options = {}) {
   }
   if (!response.ok) {
     const message = payload?.error || payload?.detail || payload || `请求失败 (${response.status})`
-    if (response.status === 503) setBackendAvailability(false, 'Anyplane 服务未启动')
+    if (response.status === 503) setBackendAvailability(false, '本地引擎尚未就绪')
     throw new Error(String(message))
   }
   return payload
 }
 
+function cleanSessionLabel(value) {
+  const text = String(value || '').trim()
+  if (!text) return ''
+  const cleaned = cleanLiveUserText(text)
+  const files = cleaned.tags.filter((tag) => tag.kind === 'file').map((tag) => String(tag.name || '')).filter(Boolean)
+  const plain = cleaned.plain.trim().split(/\r?\n/)[0].trim()
+  if (plain) return plain
+  if (files.length) return `附件：${files.join('、')}`
+  return ''
+}
+
 function getSessionTitle(session) {
   if (!session) return '选择或新建一个会话'
-  if (session.title && String(session.title).trim()) return String(session.title).trim()
-  const prompt = String(session.lastPrompt || '').trim().split(/\r?\n/)[0]
+  const title = cleanSessionLabel(session.title)
+  if (title) return title.length > 54 ? `${title.slice(0, 54)}…` : title
+  const prompt = cleanSessionLabel(session.lastPrompt)
   if (prompt) return prompt.length > 54 ? `${prompt.slice(0, 54)}…` : prompt
   return session.sessionId === 'new' ? '新会话' : '未命名会话'
 }
@@ -397,17 +422,17 @@ function setBackendAvailability(ready, message = '') {
   } else {
     els.connectionBanner.hidden = false
     els.connectionBanner.classList.add('is-offline')
-    els.connectionBannerText.textContent = message || '无法连接 Anyplane，正在等待服务恢复…'
+    els.connectionBannerText.textContent = message || '无法连接本地引擎，正在等待服务恢复…'
     els.backendDot.className = 'service-dot is-error'
-    els.backendLabel.textContent = 'Anyplane 未连接'
-    els.backendSub.textContent = message || '检查服务是否运行在 7480'
+    els.backendLabel.textContent = '本地引擎未连接'
+    els.backendSub.textContent = message || '请确认 Agent-Desktop 服务正在运行'
   }
 }
 
 function updateBackendFooter() {
   if (!state.backendReady) return
   els.backendDot.className = 'service-dot is-ok'
-  els.backendLabel.textContent = 'Anyplane'
+  els.backendLabel.textContent = '本地引擎'
   const claudeState = state.backends?.claude?.state
   const stateText = claudeState === 'token' || claudeState === 'logged-in' || claudeState === 'ready'
     ? 'CCode 已就绪'
@@ -415,8 +440,8 @@ function updateBackendFooter() {
       ? '自定义模型已就绪'
       : claudeState === 'unauthenticated'
         ? 'CCode 待登录'
-        : '本地代理已连接'
-  els.backendSub.textContent = `${stateText} · 与手机端同步`
+        : '本地引擎已连接'
+  els.backendSub.textContent = `${stateText} · 仅本机`
 }
 
 function scrollToBottom(smooth = false) {
@@ -425,7 +450,15 @@ function scrollToBottom(smooth = false) {
   els.scrollBottomBtn.hidden = true
   const top = els.messagesScroll.scrollHeight
   if (smooth && !reducedMotion.matches) els.messagesScroll.scrollTo({ top, behavior: 'smooth' })
-  else els.messagesScroll.scrollTop = top
+  else setScrollInstant(top)
+}
+
+function setScrollInstant(top) {
+  const el = els.messagesScroll
+  const previous = el.style.scrollBehavior
+  el.style.scrollBehavior = 'auto'
+  el.scrollTop = top
+  el.style.scrollBehavior = previous
 }
 
 function handleMessagesScroll() {
@@ -451,7 +484,10 @@ function markAwayContent() {
 
 function afterNewContent(forceBottom = false) {
   if (forceBottom || state.followBottom) {
-    requestAnimationFrame(() => scrollToBottom(false))
+    const key = state.activeKey
+    requestAnimationFrame(() => {
+      if (state.activeKey === key) scrollToBottom(false)
+    })
   } else {
     markAwayContent()
   }
@@ -773,7 +809,7 @@ function renderSessionSearchAutocomplete() {
   }
   const matches = state.sessions
     .filter((session) => sessionMatches(session, state.filter, query))
-    .sort((a, b) => (Number(b.mtime) || 0) - (Number(a.mtime) || 0))
+    .sort((a, b) => sessionOrderTime(b) - sessionOrderTime(a))
     .slice(0, 4)
   state.searchList = matches
   state.searchActive = matches.length ? 0 : -1
@@ -808,38 +844,129 @@ function chooseSessionSearchResult(index) {
   selectSession(session.key)
 }
 
+function sessionOrderTime(session) {
+  const key = typeof session === 'string' ? session : session?.key
+  const ordered = key ? state.sessionOrder.get(key) : undefined
+  if (Number.isFinite(ordered)) return ordered
+  return Number(session?.mtime) || 0
+}
+
+function withStableSessionTime(session) {
+  const mtime = sessionOrderTime(session)
+  return mtime === session.mtime ? session : { ...session, mtime }
+}
+
+let sessionListRenderFrame = 0
+
+function scheduleSessionListRender() {
+  if (sessionListRenderFrame) return
+  sessionListRenderFrame = requestAnimationFrame(() => {
+    sessionListRenderFrame = 0
+    renderSessionList()
+  })
+}
+
+function markSessionActivity(key = state.activeKey) {
+  if (!key) return
+  state.sessionOrder.set(key, Date.now())
+  scheduleSessionListRender()
+}
+
+function syncSessionOrder() {
+  const present = new Set()
+  for (const session of state.sessions) {
+    if (!session?.key) continue
+    present.add(session.key)
+    const mtime = Number(session.mtime) || 0
+    const signature = `${session.title || ''}|${session.lastPrompt || ''}`
+    if (!state.sessionOrder.has(session.key)) {
+      state.sessionOrder.set(session.key, mtime)
+      state.sessionMetaSignatures.set(session.key, signature)
+      continue
+    }
+    const previousSignature = state.sessionMetaSignatures.get(session.key)
+    if (previousSignature !== undefined && previousSignature !== signature) {
+      state.sessionOrder.set(session.key, Math.max(state.sessionOrder.get(session.key) || 0, mtime))
+    }
+    state.sessionMetaSignatures.set(session.key, signature)
+  }
+  for (const key of [...state.sessionOrder.keys()]) {
+    if (!present.has(key)) {
+      state.sessionOrder.delete(key)
+      state.sessionMetaSignatures.delete(key)
+    }
+  }
+}
+
 function renderSessionList() {
   const visible = filterSessions(state.sessions, state.filter, state.query)
+    .map(withStableSessionTime)
     .sort((a, b) => (Number(b.mtime) || 0) - (Number(a.mtime) || 0))
   const groups = groupSessions(visible)
 
-  let html = '<li class="u417-pl" aria-hidden="true"></li>'
+  const list = els.sessionList
+  let pill = $(':scope > .u417-pl', list)
+  if (!pill) {
+    pill = document.createElement('li')
+    pill.className = 'u417-pl'
+    pill.setAttribute('aria-hidden', 'true')
+    list.prepend(pill)
+  }
+  const existingSessions = new Map()
+  const existingGroups = new Map()
+  for (const node of list.children) {
+    if (node === pill) continue
+    if (node.classList.contains('u417-session-li') && node.dataset.sessionItem) existingSessions.set(node.dataset.sessionItem, node)
+    else if (node.classList.contains('u417-group') && node.dataset.groupId) existingGroups.set(node.dataset.groupId, node)
+  }
+
+  const desired = []
+  const used = new Set()
   for (const group of groups) {
-    html += `<li class="u417-group" role="presentation">${escapeHtml(group.label)}</li>`
+    let groupNode = existingGroups.get(group.id)
+    if (!groupNode) {
+      groupNode = document.createElement('li')
+      groupNode.className = 'u417-group'
+      groupNode.setAttribute('role', 'presentation')
+      groupNode.dataset.groupId = group.id
+    }
+    if (groupNode.textContent !== group.label) groupNode.textContent = group.label
+    used.add(groupNode)
+    desired.push(groupNode)
     for (const session of group.items) {
       const active = session.key === state.activeKey
       const liveForRow = active ? state.live : {}
       const status = resolveStatus(session, liveForRow)
-      const title = getSessionTitle(session)
-      const statusClass = status.key === 'busy' ? ' is-busy' : status.key === 'idle' ? ' is-live' : ''
-      const runningHint = status.key === 'busy' ? ' · 工作中' : status.key === 'waiting' ? ' · 待审批' : ''
-      html += `<li class="u417-session-li" data-session-item="${escapeHtml(session.key)}">
-        <div class="u417-session-row"${active ? ' aria-current="page"' : ''}>
-          <button type="button" class="u417-session-main" data-session-select="${escapeHtml(session.key)}" aria-current="${active ? 'page' : 'false'}" title="${escapeHtml(title)}">
-            <span class="u417-av" aria-hidden="true">${sessionInitial(session)}<i class="u417-av-dot${statusClass}"></i></span>
-            <span class="u417-srow u417-lb">
-              <span class="u417-stitle">${escapeHtml(title)}</span>
-              <span class="u417-smeta"><span>${escapeHtml(projectName(session.cwd))}</span><i></i><span>${escapeHtml(formatRelativeTime(session.mtime))}${runningHint}</span></span>
-            </span>
-          </button>
-          <button type="button" class="u417-more u417-lb" data-session-more="${escapeHtml(session.key)}" aria-label="会话操作" title="会话操作">
-            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.2"/><circle cx="10" cy="10" r="1.2"/><circle cx="16" cy="10" r="1.2"/></svg>
-          </button>
-        </div>
-      </li>`
+      let node = existingSessions.get(session.key)
+      if (!node) {
+        node = buildSidebarSessionNode(session, active, status)
+      } else {
+        updateSidebarSessionNode(node, session, active, status)
+      }
+      used.add(node)
+      desired.push(node)
     }
   }
-  els.sessionList.innerHTML = html
+
+  for (const node of [...list.children]) {
+    if (node !== pill && !used.has(node)) node.remove()
+  }
+
+  let cursor = pill.nextElementSibling
+  let needsReorder = false
+  for (const node of desired) {
+    if (cursor === node) {
+      cursor = cursor.nextElementSibling
+    } else {
+      needsReorder = true
+      break
+    }
+  }
+  if (needsReorder) {
+    for (const node of desired) list.appendChild(node)
+    list.prepend(pill)
+  }
+
   els.sessionListLoading.hidden = state.appReady
   els.sessionListEmpty.hidden = !(state.appReady && visible.length === 0)
   $$('.u417-filter button', els.sidebarRoot).forEach((button) => {
@@ -847,7 +974,61 @@ function renderSessionList() {
     button.classList.toggle('is-active', selected)
     button.setAttribute('aria-selected', String(selected))
   })
-  requestAnimationFrame(updateSessionHighlight)
+  updateSessionHighlight()
+}
+
+function buildSidebarSessionNode(session, active, status) {
+  const li = document.createElement('li')
+  li.className = 'u417-session-li'
+  li.dataset.sessionItem = session.key
+  const key = escapeHtml(session.key)
+  li.innerHTML = `<div class="u417-session-row">
+    <button type="button" class="u417-session-main" data-session-select="${key}" aria-current="${active ? 'page' : 'false'}">
+      <span class="u417-av" aria-hidden="true"><span class="u417-av-text"></span><i class="u417-av-dot"></i></span>
+      <span class="u417-srow u417-lb">
+        <span class="u417-stitle"></span>
+        <span class="u417-smeta"><span></span><i></i><span></span></span>
+      </span>
+    </button>
+    <button type="button" class="u417-more u417-lb" data-session-more="${key}" aria-label="会话操作" title="会话操作">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.2"/><circle cx="10" cy="10" r="1.2"/><circle cx="16" cy="10" r="1.2"/></svg>
+    </button>
+  </div>`
+  updateSidebarSessionNode(li, session, active, status)
+  return li
+}
+
+function updateSidebarSessionNode(node, session, active, status) {
+  const title = getSessionTitle(session)
+  const statusClass = status.key === 'busy' ? 'is-busy' : status.key === 'idle' ? 'is-live' : ''
+  const runningHint = status.key === 'busy' ? ' · 工作中' : status.key === 'waiting' ? ' · 待审批' : ''
+  const row = $('.u417-session-row', node)
+  if (row) {
+    if (active) row.setAttribute('aria-current', 'page')
+    else row.removeAttribute('aria-current')
+  }
+  const main = $('.u417-session-main', node)
+  if (main) {
+    main.setAttribute('aria-current', active ? 'page' : 'false')
+    if (main.getAttribute('title') !== title) main.setAttribute('title', title)
+  }
+  const titleEl = $('.u417-stitle', node)
+  if (titleEl && titleEl.textContent !== title) titleEl.textContent = title
+  const avText = $('.u417-av-text', node)
+  if (avText && avText.textContent !== sessionInitial(session)) avText.textContent = sessionInitial(session)
+  const dot = $('.u417-av-dot', node)
+  if (dot) {
+    const nextDot = `u417-av-dot${statusClass ? ` ${statusClass}` : ''}`
+    if (dot.className !== nextDot) dot.className = nextDot
+  }
+  const meta = $('.u417-smeta', node)
+  if (meta) {
+    const metaSpans = $$('span', meta)
+    const project = projectName(session.cwd)
+    const timeText = `${formatRelativeTime(session.mtime)}${runningHint}`
+    if (metaSpans[0] && metaSpans[0].textContent !== project) metaSpans[0].textContent = project
+    if (metaSpans[1] && metaSpans[1].textContent !== timeText) metaSpans[1].textContent = timeText
+  }
 }
 
 function filterSessionsFromSidebar() {
@@ -900,7 +1081,7 @@ function updateEmptyState() {
 
   if (state.loadingHistory) {
     els.emptyTitle.textContent = '正在载入历史会话…'
-    els.emptyDescription.textContent = `正在从 Anyplane 读取 ${projectName(session.cwd)} 的会话记录。`
+    els.emptyDescription.textContent = `正在从本机读取 ${projectName(session.cwd)} 的会话记录。`
     els.emptyNewSession.textContent = '新建其他会话'
     els.quickPrompts.hidden = true
     return
@@ -908,7 +1089,7 @@ function updateEmptyState() {
 
   if (session.dirExists === false) {
     els.emptyTitle.textContent = '工作目录已不存在'
-    els.emptyDescription.textContent = `无法在 ${session.cwd || '原目录'} 启动 ${session.backend === 'codex' ? 'Codex' : 'CCode'}。请新建一个指向有效目录的会话，或回到 Anyplane 归档此会话。`
+    els.emptyDescription.textContent = `无法在 ${session.cwd || '原目录'} 启动 ${session.backend === 'codex' ? 'Codex' : 'CCode'}。请新建一个指向有效目录的会话，或归档此会话。`
     els.emptyNewSession.textContent = '新建会话'
     els.quickPrompts.hidden = true
     return
@@ -917,7 +1098,7 @@ function updateEmptyState() {
   els.emptyTitle.textContent = session.sessionId === 'new' ? '新会话已就绪' : '从下一条指令继续'
   const agentName = session.backend === 'codex' ? 'Codex' : 'CCode'
   els.emptyDescription.textContent = session.sessionId === 'new'
-    ? `当前目录：${session.cwd}。输入第一条指令后，${agentName} 会启动并把会话同步到 Anyplane。`
+    ? `当前目录：${session.cwd}。输入第一条指令后，${agentName} 会启动并把会话记录保存在本机。`
     : '这个历史会话还没有可显示的消息。你可以直接发送新指令继续当前会话。'
   els.emptyNewSession.textContent = '新建其他会话'
   els.quickPrompts.hidden = false
@@ -958,16 +1139,43 @@ function animateModelLabel(label) {
   els.modelPill.setAttribute('aria-label', `模型：${label}`)
 }
 
+function fileExtOf(name) {
+  const match = /\.([a-zA-Z0-9]+)$/.exec(String(name || '').trim())
+  return match ? match[1].toLowerCase() : ''
+}
+
+function formatFileSize(bytes) {
+  const value = Number(bytes) || 0
+  if (value <= 0) return '0 B'
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(value < 10 * 1024 ? 1 : 0)} KB`
+  return `${(value / 1024 / 1024).toFixed(1)} MB`
+}
+
+function renderFileChip(file) {
+  const name = String(file.name || '文件')
+  const ext = String(file.ext || fileExtOf(name)).toUpperCase().slice(0, 4) || 'FILE'
+  const size = typeof file.size === 'number' ? formatFileSize(file.size) : String(file.size || '').trim()
+  return `<span class="msg-file-chip" title="${escapeHtml(name)}"><span class="msg-file-ic">${escapeHtml(ext)}</span><span class="msg-file-meta"><b>${escapeHtml(name)}</b>${size ? `<small>${escapeHtml(size)}</small>` : ''}</span></span>`
+}
+
 function renderAttachments() {
   const attachments = state.attachments
   els.attachmentTray.hidden = attachments.length === 0
-  els.attachmentTray.innerHTML = attachments.map((item, index) => `
-    <div class="attachment-chip">
-      <img src="${item.dataUrl}" alt="${escapeHtml(item.name)}" />
-      <button type="button" data-remove-attachment="${index}" aria-label="移除 ${escapeHtml(item.name)}">
-        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9"/></svg>
-      </button>
-    </div>`).join('')
+  els.attachmentTray.innerHTML = attachments.map((item, index) => item.kind === 'file'
+    ? `<div class="attachment-chip is-file" title="${escapeHtml(item.name)}">
+        <span class="attachment-file-ic">${escapeHtml(String(item.ext || fileExtOf(item.name)).toUpperCase().slice(0, 4) || 'FILE')}</span>
+        <span class="attachment-file-meta"><b>${escapeHtml(item.name)}</b><small>${escapeHtml(formatFileSize(item.size))}</small></span>
+        <button type="button" data-remove-attachment="${index}" aria-label="移除 ${escapeHtml(item.name)}">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9"/></svg>
+        </button>
+      </div>`
+    : `<div class="attachment-chip is-image" title="${escapeHtml(item.name)}">
+        <img src="${item.dataUrl}" alt="${escapeHtml(item.name)}" />
+        <button type="button" data-remove-attachment="${index}" aria-label="移除 ${escapeHtml(item.name)}">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9"/></svg>
+        </button>
+      </div>`).join('')
 }
 
 function updateComposerState() {
@@ -1007,13 +1215,13 @@ function updateComposerState() {
 
   if (!session) {
     els.promptInput.placeholder = '请先选择或新建一个会话…'
-    els.sendModeHint.textContent = '本机执行 · 与手机端实时同步'
+    els.sendModeHint.textContent = '本机执行 · 仅监听 127.0.0.1'
   } else if (session.dirExists === false) {
     els.promptInput.placeholder = '工作目录不存在，无法发送消息'
     els.sendModeHint.textContent = '请新建有效目录会话'
   } else if (busy) {
     els.promptInput.placeholder = '生成中，可继续输入并回车排队；留空按 Enter 或点击方块停止…'
-    els.sendModeHint.textContent = '实时操作 · 手机端同步显示'
+    els.sendModeHint.textContent = '实时操作 · 本地增量刷新'
   } else {
     els.promptInput.placeholder = `向 ${agentName} 发送指令… Enter 发送，Shift+Enter 换行`
     els.sendModeHint.textContent = '忙碌时输入内容回车会排队发送'
@@ -1066,7 +1274,7 @@ function composerModeItems() {
   const descriptions = {
     default: '每次执行前请求授权',
     acceptEdits: '自动接受文件编辑',
-    auto: '按 Anyplane 自动策略执行',
+    auto: '自动判断并执行',
     plan: '只规划，不直接修改',
     bypassPermissions: '跳过工具权限询问',
   }
@@ -1263,7 +1471,7 @@ function renderInspector() {
         ${state.live.goal?.condition || state.activeSession?.managed?.goal?.condition ? `<div class="inspector-kv-row"><span>目标</span><b>${escapeHtml(state.live.goal?.condition || session.managed.goal.condition)}</b></div>` : ''}
       </div>
     </div>
-    ${state.approvals.length ? `<div class="inspector-note">桌面端与手机端共享审批状态；任意一端处理后，另一端会同步撤下审批卡片。</div>` : ''}`
+    ${state.approvals.length ? `<div class="inspector-note">审批请求来自本机 CLI；允许或拒绝后会立即回传给正在运行的会话。</div>` : ''}`
 
   const orderedTools = [...tools].reverse()
   if (!orderedTools.length) {
@@ -1299,7 +1507,7 @@ function renderInspector() {
       <button type="button" class="inspector-copy-btn" data-copy-cwd>复制工作目录</button>
     </div>
     ${slashCommands.length ? `<div class="inspector-card"><div class="inspector-card-head"><b>可用斜杠命令</b><small>${slashCommands.length} COMMANDS</small></div><div class="slash-list">${slashCommands.slice(0, 10).map((command) => `<div class="slash-item"><code>/${escapeHtml(command.name || command)}</code><span>${escapeHtml(command.description || 'CCode 命令')}</span></div>`).join('')}</div></div>` : ''}
-    <div class="inspector-card"><div class="inspector-note">桌面端只代理并展示 Anyplane 的公开接口。Anyplane 升级后，原手机端与 CLI 配置保持不变。</div></div>`
+    <div class="inspector-card"><div class="inspector-note">本地引擎直接驱动本机 Claude Code / Codex CLI，仅监听 127.0.0.1。</div></div>`
 }
 
 function scheduleInspectorRender() {
@@ -1363,29 +1571,46 @@ function detailIsOpen(key, defaultValue = false) {
 }
 
 function renderUserMessage(message) {
-  const images = (message.blocks || []).filter((block) => block.kind === 'image' && block.src)
-  const textBlocks = (message.blocks || []).filter((block) => block.kind === 'text')
+  const allBlocks = message.blocks || []
+  const images = allBlocks.filter((block) => block.kind === 'image' && block.src)
+  const fileBlocks = allBlocks.filter((block) => block.kind === 'file')
+  const textBlocks = allBlocks.filter((block) => block.kind === 'text')
   const cleaned = textBlocks.map((block) => cleanLiveUserText(block.text))
   const plain = cleaned.map((item) => item.plain).filter(Boolean).join('\n\n').trim()
   const tags = cleaned.flatMap((item) => item.tags)
+  const fileTags = tags.filter((tag) => tag.kind === 'file')
+  const otherTags = tags.filter((tag) => tag.kind !== 'file')
+  const files = [...fileBlocks, ...fileTags]
   const interrupted = cleaned.some((item) => item.interrupted)
-  if (!plain && !images.length && !tags.length && !interrupted) return ''
+  if (!plain && !images.length && !files.length && !otherTags.length && !interrupted) return ''
 
-  const copyText = userTextOf(message)
+  const copyText = cleaned.map((item) => item.plain).filter(Boolean).join('\n\n').trim()
   const imageHtml = images.length
     ? `<div class="msg-images">${images.map((image) => `<img src="${escapeHtml(image.src)}" alt="用户上传的图片" loading="lazy" />`).join('')}</div>`
     : ''
-  const tagHtml = tags.map((tag) => {
+  const fileHtml = files.length
+    ? `<div class="msg-files">${files.map(renderFileChip).join('')}</div>`
+    : ''
+  const tagHtml = otherTags.map((tag) => {
     if (tag.kind === 'command') return `<p><code class="inline-code">${escapeHtml(tag.text)}</code></p>`
     return `<pre class="user-command-output">${escapeHtml(tag.text)}</pre>`
   }).join('')
-  const bodyHtml = `${imageHtml}${plain ? renderMarkdown(plain) : ''}${tagHtml}${interrupted ? '<div class="system-row"><span class="system-chip"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>已中断</span></div>' : ''}`
+  const bodyHtml = `${imageHtml}${fileHtml}${plain ? renderMarkdown(plain) : ''}${tagHtml}${interrupted ? '<div class="system-row"><span class="system-chip"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>已中断</span></div>' : ''}`
   return `<div class="msg-row user-row" data-message-id="${escapeHtml(message.id)}">
     <div class="msg-user-card">
-      <div class="msg-user-top"><span class="msg-role">YOU</span><span class="msg-time">${escapeHtml(formatClock(message.timestamp))}</span>${copyText ? `<button type="button" class="msg-copy-btn" data-copy-message="${escapeHtml(message.id)}" aria-label="复制消息"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></svg>复制</button>` : ''}</div>
+      <div class="msg-user-top"><span class="msg-role">Zeng</span>${copyText ? `<button type="button" class="msg-copy-btn" data-copy-message="${escapeHtml(message.id)}" aria-label="复制消息"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></svg>复制</button>` : ''}</div>
       <div class="markdown-body">${bodyHtml}</div>
     </div>
   </div>`
+}
+
+function userMessageComparable(message) {
+  const cleaned = cleanLiveUserText(userTextOf(message))
+  const names = (message.blocks || []).filter((block) => block.kind === 'file').map((block) => String(block.name || ''))
+  for (const tag of cleaned.tags) {
+    if (tag.kind === 'file') names.push(String(tag.name || ''))
+  }
+  return { text: cleaned.plain.trim(), files: names.join('\u0001') }
 }
 
 function renderToolBlock(block, messageId, index) {
@@ -1394,7 +1619,7 @@ function renderToolBlock(block, messageId, index) {
   const isError = block.resultError === true
   const stateClass = isError ? 'is-error' : pending ? 'is-running' : 'is-done'
   const stateTitle = isError ? '执行失败' : pending ? '正在运行' : '执行完成'
-  const open = detailIsOpen(key, pending || isError)
+  const open = state.expandedBlocks.has(key)
   const inputText = formatToolInput(block.name || '?', block.input)
   const resultText = block.resultText == null ? '' : String(block.resultText)
   const clippedResult = resultText.length > 30_000 ? `${resultText.slice(0, 30_000)}\n\n…（结果较长，已截断显示）` : resultText
@@ -1411,8 +1636,7 @@ function renderToolBlock(block, messageId, index) {
   return `<details class="tool-card${isError ? ' is-error' : ''}" data-block-key="${escapeHtml(key)}" data-tool-id="${escapeHtml(block.id)}"${open ? ' open' : ''}>
     <summary>
       <span class="tool-state ${stateClass}" title="${stateTitle}" aria-label="${stateTitle}">${stateIcon}</span>
-      <span class="tool-head-main"><span class="tool-name">${escapeHtml(block.name || '?')}</span><span class="tool-summary">${escapeHtml(summarizeTool(block.name || '?', block.input))}</span></span>
-      <span class="tool-chip">${pending ? 'RUN' : isError ? 'ERR' : 'DONE'}</span>
+      <span class="tool-head-main"><span class="tool-name" title="${escapeHtml(block.name || '?')}">${escapeHtml(toolDisplayName(block.name || '?'))}</span><span class="tool-summary">${escapeHtml(summarizeTool(block.name || '?', block.input))}</span></span>
     </summary>
     <div class="tool-body">
       <div class="tool-section"><span>输入</span><pre>${escapeHtml(inputText || '{}')}</pre></div>
@@ -1431,8 +1655,10 @@ function renderAssistantMessage(message, options = {}) {
     if (block.kind === 'thinking') {
       const key = `${message.id}:thinking:${index}`
       const open = detailIsOpen(key, false)
-      htmlBlocks.push(`<details class="thinking-card" data-block-key="${escapeHtml(key)}"${open ? ' open' : ''}>
-        <summary><span class="thinking-ic" aria-hidden="true">✦</span><span class="thinking-title">思考过程</span><span class="thinking-count">${block.text.length.toLocaleString('zh-CN')} 字符</span></summary>
+      const isLiveThinking = draft && !open && index === blocks.length - 1
+      const title = isLiveThinking ? '思考中' : '思考过程'
+      htmlBlocks.push(`<details class="thinking-card${isLiveThinking ? ' is-live' : ''}" data-block-key="${escapeHtml(key)}"${open ? ' open' : ''}>
+        <summary><span class="thinking-ic" aria-hidden="true">✦</span><span class="thinking-title">${title}</span></summary>
         <pre class="thinking-body">${escapeHtml(block.text)}</pre>
       </details>`)
     } else if (block.kind === 'tool') {
@@ -1445,10 +1671,9 @@ function renderAssistantMessage(message, options = {}) {
     }
   })
   if (!htmlBlocks.length) return ''
-  return `<div class="msg-row assistant-row" data-message-id="${escapeHtml(message.id)}">
-    <span class="assistant-avatar${isCodex ? ' is-codex' : ''}" aria-hidden="true">${isCodex ? '<span class="assistant-codex-mark">&gt;_</span>' : '<svg viewBox="0 0 24 24"><path d="M6 7.2A8.8 8.8 0 0 1 21 14c0 4.7-3.7 7.8-8 7.8-3.4 0-6.2-1.9-7.5-4.8"/><path d="M3.7 13.8 6.2 16.5l3.7-2.8M5.8 16.3A8.8 8.8 0 0 1 5.6 13"/></svg>'}</span>
+  const hasAnswer = blocks.some((block) => (block.kind === 'text' && block.text) || (block.kind === 'image' && block.src))
+  return `<div class="msg-row assistant-row${hasAnswer ? '' : ' is-activity'}" data-message-id="${escapeHtml(message.id)}" aria-label="${escapeHtml(assistantName)} 回复">
     <div class="assistant-body">
-      <div class="assistant-head"><b>${assistantName}</b><small>${draft ? '正在实时生成' : escapeHtml(formatClock(message.timestamp))}</small></div>
       <div class="assistant-blocks">${htmlBlocks.join('')}</div>
     </div>
   </div>`
@@ -1473,16 +1698,110 @@ function renderSystemMessage(message) {
   return `<div class="system-row" data-message-id="${escapeHtml(message.id)}"><span class="system-chip ${kind}">${icon}${escapeHtml(text)}</span></div>`
 }
 
-function renderAllMessages(options = {}) {
-  const { preserveScroll = false, forceBottom = false } = options
-  captureOpenDetails()
-  const previousHeight = els.messagesScroll.scrollHeight
-  const previousTop = els.messagesScroll.scrollTop
-  const messages = state.historyAcc.messages
-  const parts = []
-  let lastDay = ''
+function isActivityOnlyMessage(message) {
+  if (!message || message.role !== 'assistant') return false
+  const blocks = message.blocks || []
+  if (!blocks.length) return false
+  let hasActivity = false
+  for (const block of blocks) {
+    if (block.kind === 'thinking' && block.text) {
+      hasActivity = true
+      continue
+    }
+    if (block.kind === 'tool') {
+      hasActivity = true
+      continue
+    }
+    return false
+  }
+  return hasActivity
+}
 
-  for (let index = 0; index < messages.length; index += 1) {
+function messageDayKey(message) {
+  return message?.timestamp ? localDayKey(message.timestamp) : 'unknown'
+}
+
+function activitySummary(messages) {
+  let thinking = 0
+  let tools = 0
+  let running = false
+  for (const message of messages) {
+    for (const block of message.blocks || []) {
+      if (block.kind === 'thinking' && block.text) thinking += 1
+      else if (block.kind === 'tool') {
+        tools += 1
+        if (block.pending !== false && block.resultText == null) running = true
+      }
+    }
+  }
+  const parts = []
+  if (thinking) parts.push(`思考 ${thinking} 次`)
+  if (tools) parts.push(`工具 ${tools} 次`)
+  return { meta: parts.join(' · '), running }
+}
+
+function renderActivityGroup(messages) {
+  const first = messages[0]
+  const key = `activity:${first.id}`
+  const open = detailIsOpen(key, false)
+  const { meta, running } = activitySummary(messages)
+  const title = running ? '正在处理' : '工作过程'
+  const inner = messages.map((message) => renderAssistantMessage(message)).join('')
+  return `<div class="activity-group" data-activity-group="${escapeHtml(first.id)}">
+    <details class="activity-card${running ? ' is-running' : ''}" data-block-key="${escapeHtml(key)}"${open ? ' open' : ''}>
+      <summary>
+        <span class="thinking-ic" aria-hidden="true">✦</span>
+        <span class="activity-title">${title}</span>
+        <span class="activity-meta">${escapeHtml(meta)}</span>
+      </summary>
+      <div class="activity-body">${inner}</div>
+    </details>
+  </div>`
+}
+
+function refreshActivityGroupHeader(groupEl) {
+  const firstId = groupEl?.dataset.activityGroup
+  if (!firstId) return
+  const messages = state.historyAcc.messages
+  const start = messages.findIndex((message) => message.id === firstId)
+  if (start < 0) return
+  const dayKey = messageDayKey(messages[start])
+  let end = start
+  while (end < messages.length && isActivityOnlyMessage(messages[end]) && messageDayKey(messages[end]) === dayKey) end += 1
+  const card = $('.activity-card', groupEl)
+  if (!card) return
+  const { meta, running } = activitySummary(messages.slice(start, end))
+  card.classList.toggle('is-running', running)
+  const title = $('.activity-title', card)
+  if (title) title.textContent = running ? '正在处理' : '工作过程'
+  const metaEl = $('.activity-meta', card)
+  if (metaEl) metaEl.textContent = meta
+}
+
+function updateActivityGroupElement(groupEl, groupMessages) {
+  const card = $('.activity-card', groupEl)
+  if (!card) return false
+  const { meta, running } = activitySummary(groupMessages)
+  card.classList.toggle('is-running', running)
+  const title = $('.activity-title', card)
+  if (title) title.textContent = running ? '正在处理' : '工作过程'
+  const metaEl = $('.activity-meta', card)
+  if (metaEl) metaEl.textContent = meta
+  const body = $('.activity-body', card)
+  if (!body) return false
+  const existingIds = new Set($$('[data-message-id]', body).map((item) => item.dataset.messageId))
+  for (const message of groupMessages) {
+    if (existingIds.has(message.id)) continue
+    body.insertAdjacentHTML('beforeend', renderAssistantMessage(message))
+  }
+  return true
+}
+
+function buildMessageHtml(messages, startIndex = 0, initialDay = '') {
+  const parts = []
+  let lastDay = initialDay
+
+  for (let index = startIndex; index < messages.length; index += 1) {
     const message = messages[index]
     if (message.timestamp) {
       const key = localDayKey(message.timestamp)
@@ -1491,12 +1810,52 @@ function renderAllMessages(options = {}) {
         lastDay = key
       }
     }
+    if (isActivityOnlyMessage(message)) {
+      const dayKey = messageDayKey(message)
+      const group = [message]
+      let next = index + 1
+      while (next < messages.length && isActivityOnlyMessage(messages[next]) && messageDayKey(messages[next]) === dayKey) {
+        group.push(messages[next])
+        next += 1
+      }
+      parts.push(renderActivityGroup(group))
+      index = next - 1
+      continue
+    }
     if (message.role === 'system') parts.push(renderSystemMessage(message))
     else if (message.role === 'user') parts.push(renderUserMessage(message))
     else parts.push(renderAssistantMessage(message))
   }
 
-  els.messageList.innerHTML = parts.join('')
+  return { html: parts.join(''), lastDay }
+}
+
+function createViewElement(key) {
+  const el = document.createElement('div')
+  el.className = 'message-list-view'
+  el.dataset.viewKey = key || ''
+  return el
+}
+
+function attachFreshViewElement(key) {
+  const viewKey = key || ''
+  state.viewEl = createViewElement(viewKey)
+  state.viewKey = viewKey
+  state.viewRenderedCount = 0
+  state.viewLastDay = ''
+  els.messageList.replaceChildren(state.viewEl)
+  return state.viewEl
+}
+
+function ensureActiveViewElement() {
+  const viewKey = state.activeKey || ''
+  if (!state.viewEl || state.viewKey !== viewKey) return attachFreshViewElement(viewKey)
+  if (state.viewEl.parentNode !== els.messageList) els.messageList.replaceChildren(state.viewEl)
+  return state.viewEl
+}
+
+function refreshMessageChrome() {
+  const messages = state.historyAcc.messages
   els.historyTop.hidden = messages.length === 0 && !state.historyMeta.hasMore
   els.loadOlderBtn.hidden = !state.historyMeta.hasMore
   els.historyCount.textContent = messages.length
@@ -1507,6 +1866,57 @@ function renderAllMessages(options = {}) {
   updateEmptyState()
   updateComposerState()
   renderInspector()
+}
+
+function renderAllMessages(options = {}) {
+  const { preserveScroll = false, forceBottom = false, rebuild = false } = options
+  captureOpenDetails()
+  const previousHeight = els.messagesScroll.scrollHeight
+  const previousTop = els.messagesScroll.scrollTop
+  const messages = state.historyAcc.messages
+  const viewEl = ensureActiveViewElement()
+  const canAppend = !rebuild && state.viewRenderedCount <= messages.length
+
+  if (canAppend) {
+    if (state.viewRenderedCount < messages.length) {
+      const from = state.viewRenderedCount
+      let start = from
+      if (
+        from > 0
+        && isActivityOnlyMessage(messages[from - 1])
+        && isActivityOnlyMessage(messages[from])
+        && messageDayKey(messages[from - 1]) === messageDayKey(messages[from])
+      ) {
+        const dayKey = messageDayKey(messages[from])
+        let groupStart = from - 1
+        while (groupStart > 0 && isActivityOnlyMessage(messages[groupStart - 1]) && messageDayKey(messages[groupStart - 1]) === dayKey) groupStart -= 1
+        let end = from
+        while (end < messages.length && isActivityOnlyMessage(messages[end]) && messageDayKey(messages[end]) === dayKey) end += 1
+        const lastEl = viewEl.lastElementChild
+        if (
+          lastEl
+          && lastEl.classList.contains('activity-group')
+          && lastEl.dataset.activityGroup === messages[groupStart].id
+          && updateActivityGroupElement(lastEl, messages.slice(groupStart, end))
+        ) {
+          start = end
+        }
+      }
+      if (start < messages.length) {
+        const { html, lastDay } = buildMessageHtml(messages, start, state.viewLastDay)
+        if (html) viewEl.insertAdjacentHTML('beforeend', html)
+        state.viewLastDay = lastDay
+      }
+      state.viewRenderedCount = messages.length
+    }
+  } else {
+    const { html, lastDay } = buildMessageHtml(messages, 0, '')
+    viewEl.innerHTML = html
+    state.viewRenderedCount = messages.length
+    state.viewLastDay = lastDay
+  }
+
+  refreshMessageChrome()
 
   if (preserveScroll && !forceBottom) {
     requestAnimationFrame(() => {
@@ -1563,7 +1973,12 @@ function renderDraftOnly(options = {}) {
   if (!options.skipEmpty) updateEmptyState()
   updateComposerState()
   scheduleInspectorRender()
-  if (!options.skipScroll && draftMessage) afterNewContent(false)
+  if (!options.skipScroll && draftMessage) {
+    const lastBlock = draftMessage.blocks[draftMessage.blocks.length - 1]
+    const index = draftMessage.blocks.length - 1
+    const quietThinking = lastBlock?.kind === 'thinking' && !state.expandedBlocks.has(`draft:thinking:${index}`)
+    if (!quietThinking) afterNewContent(false)
+  }
 }
 
 function scheduleDraftRender() {
@@ -1578,6 +1993,86 @@ function findMessageById(id) {
   return state.historyAcc.messages.find((message) => message.id === id)
 }
 
+function snapshotToolBlocks() {
+  const snapshot = new Map()
+  for (const message of state.historyAcc.messages) {
+    for (const block of message.blocks || []) {
+      if (block.kind === 'tool' && block.id) snapshot.set(block.id, block)
+    }
+  }
+  return snapshot
+}
+
+function changedToolBlocks(snapshot) {
+  const changed = []
+  const seen = new Set()
+  for (const message of state.historyAcc.messages) {
+    for (const block of message.blocks || []) {
+      if (block.kind !== 'tool' || !block.id || seen.has(block.id) || !snapshot.has(block.id)) continue
+      if (snapshot.get(block.id) !== block) {
+        seen.add(block.id)
+        changed.push(block.id)
+      }
+    }
+  }
+  return changed
+}
+
+function findToolBlockById(toolId) {
+  const messages = state.historyAcc.messages
+  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+    const blocks = messages[messageIndex].blocks || []
+    for (let blockIndex = blocks.length - 1; blockIndex >= 0; blockIndex -= 1) {
+      const block = blocks[blockIndex]
+      if (block.kind === 'tool' && block.id === toolId) return { message: messages[messageIndex], block }
+    }
+  }
+  return null
+}
+
+function refreshToolCard(toolId) {
+  const found = findToolBlockById(toolId)
+  const viewEl = state.viewEl
+  if (!found || !viewEl) return false
+  const card = $$('details[data-tool-id]', viewEl).find((item) => item.dataset.toolId === toolId)
+  if (!card) return false
+  const key = `tool:${toolId}`
+  if (card.open) state.expandedBlocks.add(key)
+  else state.expandedBlocks.delete(key)
+  const template = document.createElement('template')
+  template.innerHTML = renderToolBlock(found.block, found.message.id, 0).trim()
+  const next = template.content.firstElementChild
+  if (!next) return false
+  card.replaceWith(next)
+  const group = next.closest('.activity-group')
+  if (group) refreshActivityGroupHeader(group)
+  return true
+}
+
+function scheduleToolCardRefresh(toolIds) {
+  for (const id of toolIds) if (id) state.pendingToolCards.add(String(id))
+  if (state.toolRefreshFrame || !state.pendingToolCards.size) return
+  state.toolRefreshFrame = requestAnimationFrame(() => {
+    state.toolRefreshFrame = 0
+    const ids = [...state.pendingToolCards]
+    state.pendingToolCards.clear()
+    let failed = false
+    for (const id of ids) {
+      if (!refreshToolCard(id)) failed = true
+    }
+    if (failed) renderAllMessages({ rebuild: true })
+  })
+}
+
+function updateMessageIdInDom(message, previousId) {
+  if (!state.viewEl || !previousId || previousId === message.id) return
+  const row = $$('[data-message-id]', state.viewEl).find((item) => item.dataset.messageId === previousId)
+  if (!row) return
+  row.dataset.messageId = message.id
+  const copyButton = $('[data-copy-message]', row)
+  if (copyButton) copyButton.dataset.copyMessage = message.id
+}
+
 function scrollToTool(toolId) {
   const key = `tool:${toolId}`
   state.expandedBlocks.add(key)
@@ -1586,6 +2081,12 @@ function scrollToTool(toolId) {
   if (!card) {
     showToast('该工具调用不在当前已加载的消息窗口内', { type: 'error' })
     return
+  }
+  const group = card.closest('details.activity-card')
+  if (group) {
+    group.open = true
+    const groupKey = group.dataset.blockKey
+    if (groupKey) state.expandedBlocks.add(groupKey)
   }
   card.open = true
   if (!desktopInspectorQuery.matches) closeInspectorDrawer()
@@ -1801,7 +2302,11 @@ function handleAssistantMessage(cliMessage) {
     addSeenKeys(keys)
     if (uuid && msgId) {
       const existing = state.historyAcc.messages.find((message) => message.id === msgId || message.id === `msg:${msgId}`)
-      if (existing && existing.id !== uuid) existing.id = uuid
+      if (existing && existing.id !== uuid) {
+        const previousId = existing.id
+        existing.id = uuid
+        updateMessageIdInDom(existing, previousId)
+      }
     }
     return
   }
@@ -1821,6 +2326,7 @@ function handleAssistantMessage(cliMessage) {
     blocks,
     timestamp: cliMessage.timestamp || new Date().toISOString(),
   })
+  markSessionActivity(state.activeKey)
   renderAllMessages()
 }
 
@@ -1836,7 +2342,7 @@ function scheduleMessageRerender() {
   if (state.messageFrame) return
   state.messageFrame = requestAnimationFrame(() => {
     state.messageFrame = 0
-    renderAllMessages()
+    renderAllMessages({ rebuild: true })
   })
 }
 
@@ -1844,7 +2350,7 @@ function handleUserMessage(cliMessage) {
   if (cliMessage.isMeta) return
   const contentRaw = cliMessage.message?.content
   const content = Array.isArray(contentRaw) ? contentRaw : typeof contentRaw === 'string' ? [{ type: 'text', text: contentRaw }] : []
-  let pairedAny = false
+  const pairedToolIds = []
 
   for (const item of content) {
     if (item?.type !== 'tool_result') continue
@@ -1854,41 +2360,47 @@ function handleUserMessage(cliMessage) {
     const updated = updateToolResult(state.historyAcc.messages, id, text, item.is_error === true, append)
     if (updated.paired) {
       state.historyAcc.messages = updated.messages
-      pairedAny = true
+      if (id) pairedToolIds.push(String(id))
     } else if (id && cliMessage.partial !== true) {
       state.historyAcc.pendingResults.set(id, { text, isError: item.is_error === true })
     }
   }
   if (cliMessage.partial === true) {
-    if (pairedAny) scheduleMessageRerender()
+    if (pairedToolIds.length) scheduleToolCardRefresh(pairedToolIds)
     return
   }
 
   const textBlocks = []
   for (const item of content) {
     if (item?.type !== 'text' || !item.text?.trim()) continue
-    if (item.text.startsWith('Stop hook feedback:')) {
-      pushSystemMessage(`目标评估：${item.text.replace(/^Stop hook feedback:\s*/, '').slice(0, 300)}`, 'info')
-      continue
-    }
+    if (item.text.startsWith('Stop hook feedback:')) continue
     textBlocks.push({ kind: 'text', text: item.text })
   }
   if (!textBlocks.length) {
-    if (pairedAny) renderAllMessages()
+    if (pairedToolIds.length) scheduleToolCardRefresh(pairedToolIds)
     return
   }
 
   const keys = [cliMessage.uuid, cliMessage.message?.id ? `msg:${cliMessage.message.id}` : null].filter(Boolean)
-  if (keys.some((key) => state.seen.has(key))) return
+  if (keys.some((key) => state.seen.has(key))) {
+    if (pairedToolIds.length) scheduleToolCardRefresh(pairedToolIds)
+    return
+  }
   const incomingText = textBlocks.map((block) => block.text).join('\n').trim()
+  const incomingComparable = userMessageComparable({ role: 'user', blocks: textBlocks })
   for (let index = state.historyAcc.messages.length - 1; index >= 0; index -= 1) {
     const existing = state.historyAcc.messages[index]
     if (existing.role !== 'user' || !existing.localEcho) continue
-    if (userTextOf(existing).trim() === incomingText) {
+    const existingComparable = userMessageComparable(existing)
+    if (existingComparable.text === incomingComparable.text && existingComparable.files === incomingComparable.files) {
       addSeenKeys(keys)
-      if (cliMessage.uuid) existing.id = cliMessage.uuid
+      if (cliMessage.uuid) {
+        const previousId = existing.id
+        existing.id = cliMessage.uuid
+        updateMessageIdInDom(existing, previousId)
+      }
       delete existing.localEcho
-      if (pairedAny) renderAllMessages()
+      if (pairedToolIds.length) scheduleToolCardRefresh(pairedToolIds)
       return
     }
     break
@@ -1900,6 +2412,7 @@ function handleUserMessage(cliMessage) {
     blocks: textBlocks,
     timestamp: cliMessage.timestamp || new Date().toISOString(),
   })
+  if (pairedToolIds.length) scheduleToolCardRefresh(pairedToolIds)
   renderAllMessages()
 }
 
@@ -1924,19 +2437,12 @@ function handleSystemMessage(cliMessage, replay = false) {
     return
   }
   if (subtype === 'thinking_tokens') return
-  if (subtype === 'task_started') {
-    if (!replay) {
-      pushSystemMessage(`后台任务启动：${String(cliMessage.description || '任务')}`, 'info')
-      renderAllMessages()
-    }
-    return
-  }
+  if (subtype === 'task_started') return
   if (subtype === 'task_progress' || subtype === 'task_updated') return
   if (subtype === 'task_notification') {
-    if (!replay) {
-      const status = cliMessage.status === 'stopped' ? '已停止' : cliMessage.status === 'failed' ? '失败' : '完成'
+    if (!replay && cliMessage.status === 'failed') {
       const summary = typeof cliMessage.summary === 'string' ? cliMessage.summary.slice(0, 180) : ''
-      pushSystemMessage(`后台任务${status}${summary ? `：${summary}` : ''}`, cliMessage.status === 'failed' ? 'error' : 'info')
+      pushSystemMessage(`后台任务失败${summary ? `：${summary}` : ''}`, 'error')
       renderAllMessages()
     }
     return
@@ -1967,19 +2473,9 @@ function handleResultMessage(cliMessage, replay = false) {
   commitDraft()
   state.localBusy = false
   state.phase = undefined
-  if (!replay) {
-    if (cliMessage.is_error === true) {
-      pushSystemMessage(String(cliMessage.result || cliMessage.subtype || '本轮执行出错'), 'error')
-      renderAllMessages()
-    } else {
-      const duration = typeof cliMessage.duration_ms === 'number' ? `${Math.max(1, Math.round(cliMessage.duration_ms / 1000))}s` : ''
-      const tokens = cliMessage.usage?.output_tokens != null ? `${formatTokens(cliMessage.usage.output_tokens)} tok` : ''
-      const meta = [duration, tokens].filter(Boolean).join(' · ')
-      if (meta) {
-        pushSystemMessage(`本轮完成 · ${meta}`, 'info')
-        renderAllMessages()
-      }
-    }
+  if (!replay && cliMessage.is_error === true) {
+    pushSystemMessage(String(cliMessage.result || cliMessage.subtype || '本轮执行出错'), 'error')
+    renderAllMessages()
   } else {
     updateComposerState()
     renderInspector()
@@ -2019,12 +2515,21 @@ function handleCliMessage(cliMessage, replay = false) {
 function registerHistoryTail(rawMessage) {
   if (!rawMessage) return
   if (rawMessage.uuid && state.seen.has(rawMessage.uuid)) return
+  const hasToolResults = Array.isArray(rawMessage.blocks) && rawMessage.blocks.some((block) => block?.kind === 'tool_result')
+  const toolSnapshot = hasToolResults ? snapshotToolBlocks() : null
   const beforeCount = state.historyAcc.messages.length
   const added = ingestHistoryPage(state.historyAcc, [rawMessage], { prepend: false })
   const newMessages = added > 0 ? state.historyAcc.messages.slice(beforeCount) : []
   registerSeenMessages(newMessages)
   if (rawMessage.uuid) state.seen.add(rawMessage.uuid)
-  renderAllMessages()
+  if (toolSnapshot) {
+    const changed = changedToolBlocks(toolSnapshot)
+    if (changed.length) scheduleToolCardRefresh(changed)
+  }
+  if (added > 0) {
+    markSessionActivity(state.activeKey)
+    renderAllMessages()
+  }
 }
 
 function reconcileApprovalsFromStatus() {
@@ -2079,20 +2584,30 @@ function handleMovedEvent(event) {
   if (state.modeSelections[oldKey] && !state.modeSelections[targetKey]) state.modeSelections[targetKey] = state.modeSelections[oldKey]
   if (state.effortSelections[oldKey] && !state.effortSelections[targetKey]) state.effortSelections[targetKey] = state.effortSelections[oldKey]
   state.sessions = [movedSession, ...state.sessions.filter((session) => session.key !== oldKey && session.key !== targetKey)]
+  const movedOrder = state.sessionOrder.get(oldKey)
+  state.sessionOrder.delete(oldKey)
+  state.sessionMetaSignatures.delete(oldKey)
+  if (!state.sessionOrder.has(targetKey)) state.sessionOrder.set(targetKey, movedOrder ?? Date.now())
+  sessionViews.delete(oldKey)
+  sessionViews.delete(targetKey)
   state.activeKey = targetKey
   state.activeSession = movedSession
+  state.viewKey = targetKey
+  if (state.viewEl) state.viewEl.dataset.viewKey = targetKey
   state.selectedModel = storedValueFor(state.modelSelections, targetKey) || state.selectedModel
   history.replaceState(null, '', `#session=${encodeURIComponent(targetKey)}`)
   if (event.reason === 'clear') {
     state.historyAcc = createHistoryAccumulator()
     state.seen = new Set()
     state.historyMeta = { hasMore: false, nextBefore: null, fileBytes: null, count: 0, loadedCount: 0 }
+    state.pendingEvents = []
+    state.pendingToolCards.clear()
     state.draft = null
     pushSystemMessage('会话已清空，新的上下文已从当前目录开始。', 'info')
   }
   renderSessionList()
   renderHeader()
-  renderAllMessages({ forceBottom: true })
+  renderAllMessages({ forceBottom: true, rebuild: event.reason === 'clear' })
   announce('会话已同步为最新会话键')
   scheduleSessionsRefresh(250)
 }
@@ -2130,15 +2645,11 @@ function handleWsEvent(event, epoch) {
       renderApprovals()
       renderInspector()
       break
-    case 'approval_auto': {
-      const detail = typeof event.detail === 'string' && event.detail ? ` ${event.detail}` : ''
-      pushSystemMessage(`规则自动${event.action === 'allow' ? '放行' : '拒绝'}：${event.toolName || '工具'}${detail}（${event.rule || 'Anyplane 规则'}）`, 'info')
-      renderAllMessages()
+    case 'approval_auto':
       break
-    }
     case 'error':
       state.localBusy = false
-      pushSystemMessage(String(event.message || 'Anyplane 返回错误'), 'error')
+      pushSystemMessage(String(event.message || '本地引擎返回错误'), 'error')
       renderAllMessages()
       showToast(String(event.message || '操作失败'), { type: 'error' })
       break
@@ -2149,10 +2660,10 @@ function handleWsEvent(event, epoch) {
       registerHistoryTail(event.msg)
       break
     case 'tail_reset':
-      reloadHistory({ toastMessage: '历史文件已重置，正在重新载入…' })
+      void recoverActiveHistory('历史文件已重置，正在重新载入…')
       break
     case 'replay_gap':
-      reloadHistory({ toastMessage: '断线较久，正在补全会话记录…' })
+      void recoverActiveHistory('断线较久，正在补全会话记录…')
       break
     case 'moved':
       handleMovedEvent(event)
@@ -2189,7 +2700,7 @@ function handleWsEvent(event, epoch) {
       } else {
         state.historyAcc.messages.push({ id: makeId('btw'), role: 'assistant', blocks: [{ kind: 'text', text: event.ok ? String(event.text || '') : `⚠ ${String(event.text || '侧问失败')}` }], timestamp: new Date().toISOString() })
       }
-      renderAllMessages()
+      renderAllMessages(target ? { rebuild: true } : {})
       break
     }
     case 'query_result':
@@ -2253,7 +2764,10 @@ function connectSocket(epoch = state.socketEpoch) {
     state.wsConnected = true
     state.reconnectAttempt = 0
     setBackendAvailability(true)
-    socket.send(JSON.stringify({ kind: 'attach', ...(state.lastSeq > 0 ? { fromSeq: state.lastSeq } : {}) }))
+    const attachFrame = { kind: 'attach' }
+    if (state.lastSeq > 0) attachFrame.fromSeq = state.lastSeq
+    else if (state.socketResume) attachFrame.fromSeq = 0
+    socket.send(JSON.stringify(attachFrame))
     if (state.historyReady && state.historyMeta.fileBytes != null && state.activeSession?.managed?.capabilities?.tailer !== false) {
       socket.send(JSON.stringify({ kind: 'tail_subscribe', from: state.historyMeta.fileBytes }))
     }
@@ -2347,7 +2861,7 @@ async function loadHistory({ before = null, limit = 300 } = {}) {
       }
       state.loadingHistory = false
       state.historyReady = true
-      renderAllMessages({ forceBottom: true })
+      renderAllMessages({ forceBottom: true, rebuild: true })
       if (state.ws?.readyState === WebSocket.OPEN && data?.fileBytes != null && session.managed?.capabilities?.tailer !== false) {
         state.ws.send(JSON.stringify({ kind: 'tail_subscribe', from: data.fileBytes }))
       }
@@ -2366,7 +2880,7 @@ async function loadHistory({ before = null, limit = 300 } = {}) {
       count: (state.historyMeta.count || 0) + rawMessages.length,
       loadedCount: state.historyAcc.messages.length,
     }
-    renderAllMessages({ preserveScroll: true })
+    renderAllMessages({ preserveScroll: true, rebuild: true })
   } catch (error) {
     if (epoch !== state.historyEpoch) return
     state.loadingHistory = false
@@ -2398,20 +2912,87 @@ async function reloadHistory(options = {}) {
   state.historyAcc = createHistoryAccumulator()
   state.seen = new Set()
   state.approvals = []
+  if (state.toolRefreshFrame) cancelAnimationFrame(state.toolRefreshFrame)
+  state.toolRefreshFrame = 0
+  state.pendingToolCards.clear()
   resetDraft()
   if (options.toastMessage) showToast(options.toastMessage, { duration: 2600 })
   renderAllMessages({ forceBottom: true })
   await loadHistory()
 }
 
-function resetSessionRuntime(session) {
+function cancelSessionFrames() {
   if (state.messageFrame) cancelAnimationFrame(state.messageFrame)
   if (state.inspectorFrame) cancelAnimationFrame(state.inspectorFrame)
+  if (state.draftFrame) cancelAnimationFrame(state.draftFrame)
+  if (state.toolRefreshFrame) cancelAnimationFrame(state.toolRefreshFrame)
   state.messageFrame = 0
   state.inspectorFrame = 0
+  state.draftFrame = 0
+  state.toolRefreshFrame = 0
+  state.pendingToolCards.clear()
+}
+
+function clearActiveSocket() {
   state.socketEpoch += 1
   closeSocket()
   state.wsConnected = false
+}
+
+function saveActiveSessionView() {
+  const key = state.activeKey
+  if (!key || !state.activeSession) return
+  if (!state.historyReady || !state.viewEl || !state.sessions.some((session) => session.key === key)) {
+    sessionViews.delete(key)
+    return
+  }
+  captureOpenDetails()
+  const snapshot = {
+    historyAcc: state.historyAcc,
+    historyMeta: { ...state.historyMeta },
+    seen: state.seen,
+    approvals: state.approvals,
+    live: { ...state.live },
+    initInfo: { ...state.initInfo },
+    permMode: state.permMode,
+    effort: state.effort,
+    selectedModel: state.selectedModel,
+    localBusy: state.localBusy,
+    phase: state.phase,
+    lastSeq: state.lastSeq,
+    cliStatus: state.cliStatus,
+    historyReady: true,
+    draft: state.draft,
+    expandedBlocks: new Set(state.expandedBlocks),
+    followBottom: state.followBottom,
+    awayContent: state.awayContent,
+    inputValue: els.promptInput.value,
+    attachments: [...state.attachments],
+    viewEl: state.viewEl,
+    viewRenderedCount: state.viewRenderedCount,
+    viewLastDay: state.viewLastDay,
+    scrollTop: els.messagesScroll.scrollTop,
+  }
+  sessionViews.delete(key)
+  sessionViews.set(key, snapshot)
+  while (sessionViews.size > SESSION_VIEW_LIMIT) {
+    const oldestKey = sessionViews.keys().next().value
+    const evicted = sessionViews.get(oldestKey)
+    sessionViews.delete(oldestKey)
+    if (evicted?.viewEl) evicted.viewEl.replaceChildren()
+  }
+}
+
+function leaveActiveSessionRuntime() {
+  cancelSessionFrames()
+  clearActiveSocket()
+  state.historyEpoch += 1
+}
+
+function resetSessionRuntime(session) {
+  cancelSessionFrames()
+  clearActiveSocket()
+  state.historyEpoch += 1
   state.live = { spawned: false, busy: false, waiting: false, pendingApprovalIds: [] }
   state.approvals = []
   state.initInfo = {}
@@ -2420,16 +3001,17 @@ function resetSessionRuntime(session) {
   state.selectedModel = storedValueFor(state.modelSelections, session.key)
   state.localBusy = false
   state.phase = undefined
+  delete state.cliStatus
   state.lastSeq = 0
   state.reconnectAttempt = 0
-  state.historyEpoch += 1
   state.historyAcc = createHistoryAccumulator()
   state.seen = new Set()
   state.pendingEvents = []
-  state.expandedBlocks.clear()
+  state.expandedBlocks = new Set()
   state.historyMeta = { hasMore: false, nextBefore: null, fileBytes: null, count: 0, loadedCount: 0 }
   state.historyReady = false
   state.loadingHistory = Boolean(session.sessionId && session.sessionId !== 'new')
+  state.socketResume = false
   resetDraft()
   state.attachments = []
   renderAttachments()
@@ -2438,30 +3020,257 @@ function resetSessionRuntime(session) {
   els.sessionSearch.value = ''
   els.promptInput.value = ''
   growPromptInput()
+  els.loadOlderBtn.disabled = false
+  $('span', els.loadOlderBtn).textContent = '加载更早的消息'
   state.followBottom = true
   state.awayContent = false
   els.scrollBottomBtn.hidden = true
+  attachFreshViewElement(session.key)
+}
+
+function restoreSessionView(snapshot, session) {
+  cancelSessionFrames()
+  clearActiveSocket()
+  state.historyEpoch += 1
+  state.historyAcc = snapshot.historyAcc
+  state.historyMeta = { ...snapshot.historyMeta }
+  state.seen = snapshot.seen
+  state.approvals = snapshot.approvals
+  state.live = snapshot.live
+  state.initInfo = snapshot.initInfo || {}
+  state.permMode = snapshot.permMode ?? storedValueFor(state.modeSelections, session.key)
+  state.effort = snapshot.effort ?? storedValueFor(state.effortSelections, session.key)
+  state.selectedModel = snapshot.selectedModel ?? storedValueFor(state.modelSelections, session.key)
+  state.localBusy = snapshot.localBusy === true
+  state.phase = snapshot.phase
+  if (snapshot.cliStatus !== undefined) state.cliStatus = snapshot.cliStatus
+  else delete state.cliStatus
+  state.lastSeq = snapshot.lastSeq || 0
+  state.reconnectAttempt = 0
+  state.historyReady = true
+  state.loadingHistory = false
+  state.pendingEvents = []
+  state.socketResume = true
+  state.draft = snapshot.draft || null
+  state.expandedBlocks = snapshot.expandedBlocks || new Set()
+  state.followBottom = snapshot.followBottom !== false
+  state.awayContent = snapshot.awayContent === true
+  state.attachments = snapshot.attachments ? [...snapshot.attachments] : []
+  const followBottom = state.followBottom
+
+  state.viewEl = snapshot.viewEl
+  state.viewKey = session.key
+  state.viewRenderedCount = snapshot.viewRenderedCount
+  state.viewLastDay = snapshot.viewLastDay
+  state.viewEl.dataset.viewKey = session.key
+  state.viewEl.classList.add('is-restored')
+  els.messageList.replaceChildren(state.viewEl)
+
+  els.promptInput.value = snapshot.inputValue || ''
+  growPromptInput()
+  renderAttachments()
+  closeComposerMenu()
+  closeSessionSearch()
+  els.sessionSearch.value = ''
+  els.loadOlderBtn.disabled = false
+  $('span', els.loadOlderBtn).textContent = '加载更早的消息'
+  els.scrollBottomBtn.hidden = !(state.awayContent && !state.followBottom)
+  refreshMessageChrome()
+  requestAnimationFrame(() => {
+    if (state.activeKey !== session.key) return
+    if (followBottom) setScrollInstant(els.messagesScroll.scrollHeight)
+    else setScrollInstant(snapshot.scrollTop || 0)
+  })
+}
+
+function messageFingerprint(message) {
+  return JSON.stringify([
+    message.id,
+    message.role,
+    message.systemKind || '',
+    message.timestamp || '',
+    message.compactMeta || null,
+    message.blocks || [],
+  ])
+}
+
+function isLocalSyntheticMessage(message) {
+  if (!message) return false
+  if (message.btw != null) return true
+  return message.role === 'system'
+    && typeof message.id === 'string'
+    && (message.id.startsWith('system-') || message.id.startsWith('compact-'))
+}
+
+function refreshMessageRow(message, previousId = null) {
+  const viewEl = state.viewEl
+  if (!viewEl || !message) return false
+  const row = $$('[data-message-id]', viewEl).find((item) => item.dataset.messageId === message.id
+    || (previousId != null && item.dataset.messageId === previousId))
+  if (!row) return false
+  const html = message.role === 'system'
+    ? renderSystemMessage(message)
+    : message.role === 'user'
+      ? renderUserMessage(message)
+      : renderAssistantMessage(message)
+  if (!html.trim()) return false
+  const template = document.createElement('template')
+  template.innerHTML = html.trim()
+  const next = template.content.firstElementChild
+  if (!next) return false
+  row.replaceWith(next)
+  return true
+}
+
+function updateHistoryMetaFromServer(data, rawCount, loadedCount) {
+  state.historyMeta = {
+    hasMore: data?.hasMore === true,
+    nextBefore: data?.nextBefore ?? null,
+    fileBytes: data?.fileBytes ?? state.historyMeta.fileBytes ?? null,
+    count: rawCount,
+    loadedCount,
+  }
+}
+
+function subscribeTailFromServer(fileBytes, session) {
+  if (fileBytes == null || session?.managed?.capabilities?.tailer === false) return
+  if (state.ws?.readyState !== WebSocket.OPEN) return
+  state.ws.send(JSON.stringify({ kind: 'tail_subscribe', from: fileBytes }))
+}
+
+async function reconcileHistoryFromServer(session) {
+  const epoch = state.historyEpoch
+  const url = historyUrl(session)
+  if (!url) return 'stale'
+  let data
+  try {
+    data = await api(url)
+  } catch {
+    return false
+  }
+  if (epoch !== state.historyEpoch || state.activeSession?.key !== session.key) return 'stale'
+  const rawMessages = Array.isArray(data?.messages) ? data.messages : []
+  const accumulator = createHistoryAccumulator()
+  ingestHistoryPage(accumulator, rawMessages, { prepend: false })
+  const incoming = accumulator.messages
+  const current = state.historyAcc.messages
+  const comparable = current.filter((message) => !isLocalSyntheticMessage(message))
+  const matchesIncoming = (message, candidate) => {
+    if (!candidate) return false
+    if (message.id === candidate.id) return true
+    if (message.localEcho !== true || message.role !== 'user' || candidate.role !== 'user') return false
+    const left = userMessageComparable(message)
+    const right = userMessageComparable(candidate)
+    return left.text === right.text && left.files === right.files
+  }
+  let aligned = true
+  let cursor = 0
+  for (const message of comparable) {
+    const candidate = incoming[cursor]
+    if (!matchesIncoming(message, candidate)) {
+      aligned = false
+      break
+    }
+    cursor += 1
+  }
+  if (aligned) {
+    let mergeCursor = 0
+    const merged = []
+    const changed = []
+    for (const message of current) {
+      if (isLocalSyntheticMessage(message)) {
+        merged.push(message)
+        continue
+      }
+      const replacement = incoming[mergeCursor]
+      mergeCursor += 1
+      if (message.id === replacement.id && messageFingerprint(message) === messageFingerprint(replacement)) {
+        merged.push(message)
+      } else {
+        merged.push(replacement)
+        changed.push({ previous: message, next: replacement })
+      }
+    }
+    const appended = incoming.slice(comparable.length)
+    merged.push(...appended)
+    state.historyAcc.messages = merged
+    state.historyAcc.pendingResults = accumulator.pendingResults
+    state.seen = new Set()
+    registerSeenMessages(incoming)
+    updateHistoryMetaFromServer(data, rawMessages.length, merged.length)
+    let rebuild = false
+    if (changed.length) captureOpenDetails()
+    for (const { previous, next } of changed) {
+      if (localDayKey(previous.timestamp) !== localDayKey(next.timestamp)) rebuild = true
+      if (!refreshMessageRow(next, previous.id)) rebuild = true
+    }
+    if (rebuild) renderAllMessages({ rebuild: true })
+    else if (appended.length) renderAllMessages()
+    subscribeTailFromServer(state.historyMeta.fileBytes, session)
+    return appended.length || changed.length ? 'merged' : 'unchanged'
+  }
+
+  state.historyAcc = accumulator
+  state.seen = new Set()
+  registerSeenMessages(incoming)
+  updateHistoryMetaFromServer(data, rawMessages.length, incoming.length)
+  resetDraft()
+  renderAllMessages({ rebuild: true })
+  subscribeTailFromServer(state.historyMeta.fileBytes, session)
+  return 'rebuilt'
+}
+
+async function recoverActiveHistory(toastMessage) {
+  if (!state.activeSession) return
+  if (toastMessage) showToast(toastMessage, { duration: 2600 })
+  const status = await reconcileHistoryFromServer(state.activeSession)
+  if (status === false) await reloadHistory()
+}
+
+async function refreshRestoredSession(session) {
+  if (!session || session.sessionId === 'new') return
+  const canTail = session.backend !== 'codex' && session.managed?.capabilities?.tailer !== false
+  if (canTail && state.historyMeta.fileBytes != null) return
+  if (session.backend === 'codex' && (session.live || session.managed?.spawned || session.status === 'busy')) return
+  await reconcileHistoryFromServer(session)
 }
 
 function selectSession(key, options = {}) {
   const session = getSessionByKey(key) || options.session
   if (!session) return
   if (!state.sessions.some((item) => item.key === session.key)) state.sessions.unshift(session)
+  if (state.activeKey === session.key && state.activeSession && state.viewKey === session.key) {
+    state.activeSession = session
+    if (options.closeMobile !== false) closeMobileSidebar()
+    renderHeader()
+    return
+  }
+  saveActiveSessionView()
+  leaveActiveSessionRuntime()
   state.activeKey = session.key
   state.activeSession = session
-  resetSessionRuntime(session)
   if (state.filter !== 'all' && session.backend !== state.filter) {
     state.filter = 'all'
     localStorage.setItem('agent-desktop.filter.v2', 'all')
   }
   history.replaceState(null, '', `#session=${encodeURIComponent(session.key)}`)
   if (options.closeMobile !== false) closeMobileSidebar()
-  renderSessionList()
-  renderHeader()
-  renderAllMessages({ forceBottom: true })
-  const epoch = state.socketEpoch
-  connectSocket(epoch)
-  void loadHistory()
+  const cached = sessionViews.get(session.key)
+  if (cached) {
+    sessionViews.delete(session.key)
+    restoreSessionView(cached, session)
+    renderSessionList()
+    renderHeader()
+    connectSocket(state.socketEpoch)
+    void refreshRestoredSession(session)
+  } else {
+    resetSessionRuntime(session)
+    renderSessionList()
+    renderHeader()
+    renderAllMessages({ forceBottom: true })
+    connectSocket(state.socketEpoch)
+    void loadHistory()
+  }
 }
 
 async function refreshSessions(options = {}) {
@@ -2475,6 +3284,7 @@ async function refreshSessions(options = {}) {
       ? state.activeSession
       : null
     state.sessions = virtual ? [virtual, ...sessions] : sessions
+    syncSessionOrder()
     state.appReady = true
 
     if (initial) {
@@ -2484,7 +3294,7 @@ async function refreshSessions(options = {}) {
           .filter((session) => sessionMatches(session, 'all', ''))
           .sort((a, b) => {
             const score = (item) => (item.status === 'busy' ? 4 : item.live || item.managed?.spawned ? 3 : 1)
-            return score(b) - score(a) || (Number(b.mtime) || 0) - (Number(a.mtime) || 0)
+            return score(b) - score(a) || sessionOrderTime(b) - sessionOrderTime(a)
           })[0]
         || state.sessions[0]
       if (preferred) selectSession(preferred.key, { closeMobile: true })
@@ -2503,7 +3313,7 @@ async function refreshSessions(options = {}) {
       state.activeSession = active
       if (previousSignature !== nextSignature) renderHeader()
     } else if (state.activeKey && !state.activeSession?.sessionId?.startsWith('new')) {
-      const next = filterSessions(state.sessions, state.filter, '').sort((a, b) => (Number(b.mtime) || 0) - (Number(a.mtime) || 0))[0] || state.sessions[0]
+      const next = filterSessions(state.sessions, state.filter, '').sort((a, b) => sessionOrderTime(b) - sessionOrderTime(a))[0] || state.sessions[0]
       if (next) selectSession(next.key)
     }
     renderSessionList()
@@ -2556,7 +3366,9 @@ function sendCurrentMessage(textOverride = null) {
 
   const wasBusy = isBusy()
   const blocks = [
-    ...attachments.map((item) => ({ kind: 'image', src: item.dataUrl })),
+    ...attachments.map((item) => item.kind === 'file'
+      ? { kind: 'file', name: item.name, ext: item.ext, size: item.size }
+      : { kind: 'image', src: item.dataUrl }),
     ...(text ? [{ kind: 'text', text }] : []),
   ]
   state.historyAcc.messages.push({
@@ -2574,6 +3386,7 @@ function sendCurrentMessage(textOverride = null) {
   }
   state.localBusy = true
   state.phase = 'thinking'
+  markSessionActivity(session.key)
   renderAllMessages({ forceBottom: true })
 
   const payload = {
@@ -2581,7 +3394,7 @@ function sendCurrentMessage(textOverride = null) {
     text,
     ...(wasBusy ? { sendMode: 'queue' } : {}),
     ...(attachments.length
-      ? { attachments: attachments.map((item) => ({ name: item.name, mediaType: item.mediaType, dataBase64: item.dataBase64 })) }
+      ? { attachments: attachments.map((item) => ({ kind: item.kind === 'file' ? 'file' : 'image', name: item.name, mediaType: item.mediaType, dataBase64: item.dataBase64 })) }
       : {}),
   }
   try {
@@ -2620,37 +3433,98 @@ function readFileAsDataUrl(file) {
   })
 }
 
-async function addImageFiles(fileList) {
-  const allowed = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const MAX_IMAGE_ATTACHMENTS = 4
+const MAX_DOC_ATTACHMENTS = 6
+const MAX_IMAGE_FILE_BYTES = 5 * 1024 * 1024
+const MAX_DOC_FILE_BYTES = 20 * 1024 * 1024
+const MAX_DOC_TOTAL_BYTES = 40 * 1024 * 1024
+const IMAGE_MIME_BY_EXT = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
+const DOC_EXTENSIONS = new Set([
+  'md', 'markdown', 'txt', 'text', 'csv', 'tsv', 'json', 'jsonl', 'yaml', 'yml', 'xml', 'html', 'htm',
+  'log', 'ini', 'toml', 'sql', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'java', 'go', 'rs', 'cs',
+  'c', 'cpp', 'h', 'hpp', 'sh', 'ps1', 'bat', 'cmd', 'css', 'scss', 'less', 'vue', 'rb', 'php', 'kt',
+  'swift', 'gradle', 'properties', 'rst', 'org', 'docx', 'xlsx', 'pdf',
+])
+
+async function addFiles(fileList) {
   const files = Array.from(fileList || [])
   if (!files.length) return
   let rejected = ''
+  let docTotal = state.attachments.filter((item) => item.kind === 'file').reduce((sum, item) => sum + (Number(item.size) || 0), 0)
   for (const file of files) {
-    if (state.attachments.length >= 4) {
-      rejected = '最多添加 4 张图片'
-      break
-    }
-    if (!allowed.has(file.type)) {
-      rejected = `不支持 ${file.name} 的格式`
+    const name = file.name || 'file'
+    const ext = fileExtOf(name)
+    const isImage = String(file.type || '').startsWith('image/') || ext in IMAGE_MIME_BY_EXT
+    if (isImage) {
+      const imageCount = state.attachments.filter((item) => item.kind !== 'file').length
+      if (imageCount >= MAX_IMAGE_ATTACHMENTS) {
+        rejected = `最多添加 ${MAX_IMAGE_ATTACHMENTS} 张图片`
+        continue
+      }
+      let mediaType = String(file.type || '')
+      if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mediaType)) mediaType = IMAGE_MIME_BY_EXT[ext] || ''
+      if (!mediaType) {
+        rejected = `不支持 ${name} 的图片格式`
+        continue
+      }
+      if (file.size > MAX_IMAGE_FILE_BYTES) {
+        rejected = `${name} 超过 5MB 限制`
+        continue
+      }
+      try {
+        const dataUrl = await readFileAsDataUrl(file)
+        const comma = dataUrl.indexOf(',')
+        const dataBase64 = dataUrl.slice(comma + 1)
+        state.attachments.push({
+          kind: 'image',
+          name,
+          mediaType,
+          dataBase64,
+          dataUrl: `data:${mediaType};base64,${dataBase64}`,
+          size: file.size,
+        })
+      } catch (error) {
+        rejected = error.message || '读取图片失败'
+      }
       continue
     }
-    if (file.size > 5 * 1024 * 1024) {
-      rejected = `${file.name} 超过 5MB 限制`
+    if (DOC_EXTENSIONS.has(ext)) {
+      const docCount = state.attachments.filter((item) => item.kind === 'file').length
+      if (docCount >= MAX_DOC_ATTACHMENTS) {
+        rejected = `最多添加 ${MAX_DOC_ATTACHMENTS} 个文件`
+        continue
+      }
+      if (file.size > MAX_DOC_FILE_BYTES) {
+        rejected = `${name} 超过 20MB 限制`
+        continue
+      }
+      if (docTotal + file.size > MAX_DOC_TOTAL_BYTES) {
+        rejected = '文档总大小超过 40MB 限制'
+        continue
+      }
+      try {
+        const dataUrl = await readFileAsDataUrl(file)
+        const comma = dataUrl.indexOf(',')
+        state.attachments.push({
+          kind: 'file',
+          name,
+          ext,
+          mediaType: file.type || 'application/octet-stream',
+          dataBase64: dataUrl.slice(comma + 1),
+          dataUrl,
+          size: file.size,
+        })
+        docTotal += file.size
+      } catch (error) {
+        rejected = error.message || '读取文件失败'
+      }
       continue
     }
-    try {
-      const dataUrl = await readFileAsDataUrl(file)
-      const comma = dataUrl.indexOf(',')
-      state.attachments.push({
-        name: file.name || 'image',
-        mediaType: file.type,
-        dataBase64: dataUrl.slice(comma + 1),
-        dataUrl,
-        size: file.size,
-      })
-    } catch (error) {
-      rejected = error.message || '读取图片失败'
+    if (ext === 'doc' || ext === 'xls') {
+      rejected = `暂不支持旧版 .${ext} 文件，请另存为 .${ext === 'doc' ? 'docx' : 'xlsx'} 或 .csv 后再添加（${name}）`
+      continue
     }
+    rejected = `不支持 ${name}（支持图片、md/txt/csv/json/docx/xlsx/pdf 等）`
   }
   els.imageInput.value = ''
   renderAttachments()
@@ -2685,24 +3559,42 @@ function decideApproval(requestId, action) {
 // ---------------------------------------------------------------------------
 
 function chooseNextSessionAfterRemoval(removedKey) {
+  sessionViews.delete(removedKey)
   const next = filterSessions(state.sessions, state.filter, '')
-    .sort((a, b) => (Number(b.mtime) || 0) - (Number(a.mtime) || 0))[0]
+    .sort((a, b) => sessionOrderTime(b) - sessionOrderTime(a))[0]
     || state.sessions[0]
   if (next) {
     selectSession(next.key)
     return
   }
-  state.socketEpoch += 1
-  closeSocket()
+  cancelSessionFrames()
+  clearActiveSocket()
+  state.historyEpoch += 1
   state.activeKey = null
   state.activeSession = null
   state.historyAcc = createHistoryAccumulator()
+  state.seen = new Set()
   state.approvals = []
   state.historyMeta = { hasMore: false, nextBefore: null, fileBytes: null, count: 0, loadedCount: 0 }
+  state.historyReady = false
+  state.loadingHistory = false
+  state.pendingEvents = []
+  state.socketResume = false
+  state.draft = null
+  state.live = { spawned: false, busy: false, waiting: false, pendingApprovalIds: [] }
+  state.localBusy = false
+  state.phase = undefined
+  state.lastSeq = 0
+  delete state.cliStatus
+  state.expandedBlocks = new Set()
+  els.draftList.innerHTML = ''
+  state.attachments = []
+  renderAttachments()
+  attachFreshViewElement('')
   history.replaceState(null, '', location.pathname + location.search)
   renderSessionList()
   renderHeader()
-  renderAllMessages({ forceBottom: true })
+  renderAllMessages({ forceBottom: true, rebuild: true })
 }
 
 async function archiveSession(key) {
@@ -2710,6 +3602,7 @@ async function archiveSession(key) {
   if (!session) return
   if (session.sessionId === 'new') {
     state.sessions = state.sessions.filter((item) => item.key !== key)
+    sessionViews.delete(key)
     if (state.activeKey === key) chooseNextSessionAfterRemoval(key)
     else renderSessionList()
     showToast(`已移除未开始的会话「${getSessionTitle(session)}」`, {
@@ -2730,6 +3623,7 @@ async function archiveSession(key) {
     return
   }
   state.sessions = state.sessions.filter((item) => item.key !== key)
+  sessionViews.delete(key)
   if (state.activeKey === key) chooseNextSessionAfterRemoval(key)
   else renderSessionList()
   showToast(`已归档「${getSessionTitle(session)}」`, {
@@ -2902,7 +3796,7 @@ function renderDirectoryQuick() {
 function renderDirectoryBrowser() {
   const ns = state.newSession
   if (ns.loading) {
-    els.directoryBrowser.innerHTML = '<div class="directory-message"><span class="spinner" aria-hidden="true"></span><b>正在读取目录…</b><span>数据来自 Anyplane 的本机目录接口</span></div>'
+    els.directoryBrowser.innerHTML = '<div class="directory-message"><span class="spinner" aria-hidden="true"></span><b>正在读取目录…</b><span>数据来自本机目录接口</span></div>'
     return
   }
   const currentLabel = ns.browsePath || '此电脑'
@@ -2999,7 +3893,7 @@ async function createNewSession() {
   try {
     await api(`/api/fs/list?path=${encodeURIComponent(cwd)}`)
     const response = await api('/api/sessions', { method: 'POST', body: { cwd, backend } })
-    if (!response?.key) throw new Error('Anyplane 未返回会话键')
+    if (!response?.key) throw new Error('本地引擎未返回会话键')
     localStorage.setItem('agent-desktop.lastCwd', cwd)
     localStorage.setItem('agent-desktop.lastBackend', backend)
     state.config.models = state.config.models || ['haiku', 'sonnet', 'opus', 'fable']
@@ -3049,6 +3943,8 @@ async function createNewSession() {
       },
     }
     state.sessions = [session, ...state.sessions.filter((item) => item.key !== session.key)]
+    state.sessionOrder.set(session.key, Date.now())
+    state.sessionMetaSignatures.set(session.key, `${session.title || ''}|${session.lastPrompt || ''}`)
     closeNewSessionModal()
     selectSession(session.key, { session })
     if (state.pendingPrompt) {
@@ -3100,14 +3996,14 @@ function buildPaletteItems(query) {
   const sessionItems = state.sessions
     .filter((session) => sessionMatches(session, state.filter, ''))
     .filter((session) => !q || [getSessionTitle(session), session.cwd, session.lastPrompt, session.sessionId, projectName(session.cwd)].filter(Boolean).some((value) => String(value).toLowerCase().includes(q)))
-    .sort((a, b) => (Number(b.mtime) || 0) - (Number(a.mtime) || 0))
+    .sort((a, b) => sessionOrderTime(b) - sessionOrderTime(a))
     .slice(0, q ? 7 : 6)
     .map((session) => ({
       type: 'session',
       key: session.key,
       group: '历史会话',
       label: getSessionTitle(session),
-      sub: `${session.key === state.activeKey ? '当前 · ' : ''}${projectName(session.cwd)} · ${formatRelativeTime(session.mtime)}`,
+      sub: `${session.key === state.activeKey ? '当前 · ' : ''}${projectName(session.cwd)} · ${formatRelativeTime(sessionOrderTime(session))}`,
       initial: sessionInitial(session),
       keywords: '',
     }))
@@ -3624,25 +4520,57 @@ function bindEvents() {
     else sendCurrentMessage()
   })
   els.attachBtn.addEventListener('click', () => els.imageInput.click())
-  els.imageInput.addEventListener('change', () => void addImageFiles(els.imageInput.files))
+  els.imageInput.addEventListener('change', () => void addFiles(els.imageInput.files))
   els.promptInput.addEventListener('paste', (event) => {
     const data = event.clipboardData
     if (!data) return
     const files = []
     for (const item of Array.from(data.items || [])) {
-      if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+      if (item.kind === 'file') {
         const file = item.getAsFile()
         if (file) files.push(file)
       }
     }
     if (!files.length) {
       for (const file of Array.from(data.files || [])) {
-        if (file && String(file.type || '').startsWith('image/')) files.push(file)
+        if (file) files.push(file)
       }
     }
     if (!files.length) return
     event.preventDefault()
-    void addImageFiles(files)
+    void addFiles(files)
+  })
+  let dragDepth = 0
+  const dragHasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes('Files')
+  const setDropActive = (active) => {
+    if (els.dropOverlay) els.dropOverlay.hidden = !active
+  }
+  window.addEventListener('dragenter', (event) => {
+    if (!dragHasFiles(event)) return
+    event.preventDefault()
+    dragDepth += 1
+    setDropActive(true)
+  })
+  window.addEventListener('dragover', (event) => {
+    if (!dragHasFiles(event)) return
+    event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+  })
+  window.addEventListener('dragleave', (event) => {
+    if (!dragHasFiles(event)) return
+    dragDepth = Math.max(0, dragDepth - 1)
+    if (dragDepth === 0) setDropActive(false)
+  })
+  window.addEventListener('drop', (event) => {
+    if (!dragHasFiles(event)) return
+    event.preventDefault()
+    dragDepth = 0
+    setDropActive(false)
+    if (!state.activeSession || state.activeSession.dirExists === false) {
+      showToast('请先选择或新建一个会话，再添加文件', { type: 'error' })
+      return
+    }
+    void addFiles(event.dataTransfer?.files)
   })
   els.attachmentTray.addEventListener('click', (event) => {
     const button = event.target.closest('[data-remove-attachment]')
@@ -3876,7 +4804,7 @@ let backendPollTimer = 0
 function setBannerConnecting() {
   els.connectionBanner.hidden = false
   els.connectionBanner.classList.remove('is-offline')
-  els.connectionBannerText.textContent = '正在连接 Anyplane…'
+  els.connectionBannerText.textContent = '正在连接本地引擎…'
 }
 
 async function loadBackendStatus() {
@@ -3908,7 +4836,7 @@ async function bootstrap(options = {}) {
   }
   if (configResult.status !== 'fulfilled') {
     state.appReady = true
-    setBackendAvailability(false, configResult.reason?.message || 'Anyplane 服务尚未就绪')
+    setBackendAvailability(false, configResult.reason?.message || '本地引擎尚未就绪')
     renderSessionList()
     renderHeader()
     renderAllMessages({ forceBottom: true })
@@ -3931,9 +4859,9 @@ async function retryBackend() {
   els.connectionRetry.disabled = false
   if (ok) {
     if (state.activeKey && !state.wsConnected) connectSocket(state.socketEpoch)
-    showToast('已重新连接 Anyplane')
+    showToast('已重新连接本地引擎')
   } else {
-    showToast('Anyplane 仍未就绪，请检查桌面服务或 7480 端口', { type: 'error' })
+    showToast('本地引擎仍未就绪，请检查 Agent-Desktop 服务', { type: 'error' })
   }
 }
 
@@ -3964,7 +4892,7 @@ async function init() {
 
 window.__agentDesktop = {
   version: '1.0.4',
-  adapterFor: 'anyplane 0.3.x',
+  adapterFor: 'local engine (claude + codex)',
   state,
   selectSession,
   refresh: () => refreshCurrentView(false),

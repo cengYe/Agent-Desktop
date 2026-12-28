@@ -14,4 +14,4 @@ if (Test-Path -LiteralPath $pidFile) {
   Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
 }
 
-Write-Output 'Agent-Desktop server stopped. Anyplane on port 7480 was not changed.'
+Write-Output 'Agent-Desktop server stopped.'

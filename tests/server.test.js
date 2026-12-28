@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const ROOT = join(import.meta.dir, '..')
-const AUTH_TOKEN = 'desk-test-token'
 const DESK_PORT = 17581
 const BASE = `http://127.0.0.1:${DESK_PORT}`
+const TEMP = mkdtempSync(join(tmpdir(), 'desk-server-test-'))
 
-let backend
 let child
 
 async function waitForHealth(timeoutMs = 10_000) {
@@ -22,44 +23,23 @@ async function waitForHealth(timeoutMs = 10_000) {
 }
 
 beforeAll(async () => {
-  backend = Bun.serve({
-    hostname: '127.0.0.1',
-    port: 0,
-    async fetch(req, srv) {
-      const url = new URL(req.url)
-      if (url.pathname.startsWith('/ws/')) {
-        if (srv.upgrade(req, { data: { path: url.pathname } })) return undefined
-        return new Response('upgrade failed', { status: 400 })
-      }
-      if (url.pathname === '/api/config') {
-        if (req.headers.get('authorization') !== `Bearer ${AUTH_TOKEN}`) {
-          return Response.json({ error: 'unauthorized' }, { status: 401 })
-        }
-        return Response.json({ permissionModes: ['default'], injected: true })
-      }
-      if (url.pathname === '/api/echo-post' && req.method === 'POST') {
-        return Response.json({
-          auth: req.headers.get('authorization'),
-          body: await req.json(),
-        })
-      }
-      return Response.json({ error: 'not found' }, { status: 404 })
-    },
-    websocket: {
-      open() {},
-      message(ws, message) {
-        ws.send(`echo:${message}`)
-      },
-    },
-  })
+  const dataDir = join(TEMP, 'data')
+  const claudeDir = join(TEMP, 'claude')
+  const codexHome = join(TEMP, 'codex')
+  mkdirSync(dataDir, { recursive: true })
+  mkdirSync(claudeDir, { recursive: true })
+  mkdirSync(codexHome, { recursive: true })
 
   const env = {
     ...process.env,
     AGENT_DESKTOP_PORT: String(DESK_PORT),
     AGENT_DESKTOP_HOST: '127.0.0.1',
-    ANYPLANE_URL: `http://127.0.0.1:${backend.port}`,
-    ANYPLANE_TOKEN: AUTH_TOKEN,
-    AGENT_DESKTOP_NO_AUTOSTART: '1',
+    AGENT_DESKTOP_OPEN: '0',
+    AGENT_DESKTOP_DATA_DIR: dataDir,
+    CLAUDE_CONFIG_DIR: claudeDir,
+    CODEX_HOME: codexHome,
+    AGENT_DESKTOP_CLAUDE_PATH: join(TEMP, 'missing-claude'),
+    AGENT_DESKTOP_CODEX_PATH: join(TEMP, 'missing-codex'),
   }
   child = Bun.spawn(['bun', 'run', join(ROOT, 'server.ts')], {
     cwd: ROOT,
@@ -74,36 +54,64 @@ afterAll(() => {
     child?.kill()
   } catch {}
   try {
-    backend?.stop(true)
+    rmSync(TEMP, { recursive: true, force: true })
   } catch {}
 })
 
-describe('standalone desktop proxy', () => {
-  test('reports health and adapter version without exposing the token', async () => {
+describe('embedded local engine', () => {
+  test('reports local engine health without Anyplane', async () => {
     const health = await waitForHealth()
     expect(health.ok).toBe(true)
-    expect(health.adapterFor).toBe('anyplane 0.3.x')
-    expect(JSON.stringify(health)).not.toContain(AUTH_TOKEN)
+    expect(health.backend).toBe('local')
+    expect(health.backendReady).toBe(true)
+    expect(health.adapterFor).toBe('local engine (claude + codex)')
+    expect(health.deskVersion).toBe('1.1.0')
   })
 
-  test('proxies GET and injects the Anyplane bearer token server-side', async () => {
+  test('serves config from the embedded engine', async () => {
     const response = await fetch(`${BASE}/api/config`)
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ permissionModes: ['default'], injected: true })
     expect(response.headers.get('cache-control')).toBe('no-store')
+    const config = await response.json()
+    expect(config.permissionPolicy).toBe('ask')
+    expect(config.permissionModes).toContain('default')
+    expect(config.permissionModes).toContain('bypassPermissions')
+    expect(config.authRequired).toBe(false)
   })
 
-  test('proxies JSON POST bodies', async () => {
-    const response = await fetch(`${BASE}/api/echo-post`, {
+  test('lists sessions from local CLIs and creates session keys', async () => {
+    const listResponse = await fetch(`${BASE}/api/sessions`)
+    expect(listResponse.status).toBe(200)
+    const sessions = await listResponse.json()
+    expect(Array.isArray(sessions)).toBe(true)
+    expect(sessions).toEqual([])
+
+    const claudeResponse = await fetch(`${BASE}/api/sessions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ hello: 'world' }),
+      body: JSON.stringify({ cwd: ROOT, backend: 'claude' }),
     })
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({
-      auth: `Bearer ${AUTH_TOKEN}`,
-      body: { hello: 'world' },
+    expect(claudeResponse.status).toBe(200)
+    const claude = await claudeResponse.json()
+    expect(claude.key).toBe(`n|${encodeURIComponent(ROOT)}`)
+    expect(claude.backend).toBe('claude')
+
+    const codexResponse = await fetch(`${BASE}/api/sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cwd: ROOT, backend: 'codex' }),
     })
+    expect(codexResponse.status).toBe(200)
+    const codex = await codexResponse.json()
+    expect(codex.key).toBe(`xn|${encodeURIComponent(ROOT)}`)
+    expect(codex.backend).toBe('codex')
+
+    const bad = await fetch(`${BASE}/api/sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cwd: join(TEMP, 'does-not-exist') }),
+    })
+    expect(bad.status).toBe(400)
   })
 
   test('serves the desktop shell with CSP and never leaks server source', async () => {
@@ -111,6 +119,7 @@ describe('standalone desktop proxy', () => {
     const html = await response.text()
     expect(response.status).toBe(200)
     expect(html).toContain('Agent-Desktop')
+    expect(html).not.toContain('Anyplane')
     expect(response.headers.get('content-security-policy')).toContain("object-src 'none'")
     expect(response.headers.get('cache-control')).toBe('no-cache')
 
@@ -124,24 +133,26 @@ describe('standalone desktop proxy', () => {
     expect(traversalBody).toContain('Agent-Desktop')
   })
 
-  test('proxies WebSocket messages to and from Anyplane', async () => {
+  test('opens a WebSocket session and pushes initial status', async () => {
+    const key = `n|${encodeURIComponent(ROOT)}`
     const result = await new Promise((resolve, reject) => {
-      const socket = new WebSocket(`ws://127.0.0.1:${DESK_PORT}/ws/sessions/test-key`)
+      const socket = new WebSocket(`ws://127.0.0.1:${DESK_PORT}/ws/sessions/${encodeURIComponent(key)}`)
       const timer = setTimeout(() => {
         socket.close()
-        reject(new Error('websocket proxy timeout'))
+        reject(new Error('websocket status timeout'))
       }, 5000)
-      socket.onopen = () => socket.send('ping')
       socket.onmessage = (event) => {
         clearTimeout(timer)
         socket.close()
-        resolve(event.data)
+        resolve(JSON.parse(String(event.data)))
       }
       socket.onerror = () => {
         clearTimeout(timer)
-        reject(new Error('websocket proxy error'))
+        reject(new Error('websocket error'))
       }
     })
-    expect(result).toBe('echo:ping')
+    expect(result.kind).toBe('status')
+    expect(result.state).toBeTruthy()
+    expect(result.state.capabilities).toBeTruthy()
   })
 })

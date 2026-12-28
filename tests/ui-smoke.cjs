@@ -10,7 +10,10 @@ const TEST_CODEX_CWD = path.join(OUTPUT_DIR, 'codex-new-session-cwd')
 
 async function main() {
   fs.mkdirSync(TEST_CODEX_CWD, { recursive: true })
-  const browser = await chromium.launch({ headless: true })
+  const browser = await chromium.launch({
+    headless: true,
+    ...(process.env.PLAYWRIGHT_CHROMIUM_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } : {}),
+  })
   const issues = []
   const watch = (page, label) => {
     page.on('console', (message) => {
@@ -22,7 +25,7 @@ async function main() {
     })
   }
 
-  const desktopContext = await browser.newContext({ viewport: { width: 1440, height: 930 }, colorScheme: 'light' })
+  const desktopContext = await browser.newContext({ viewport: { width: 1440, height: 930 }, colorScheme: 'light', bypassCSP: true })
   const page = await desktopContext.newPage()
   watch(page, 'desktop')
   await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' })
@@ -48,7 +51,14 @@ async function main() {
   await page.locator('[data-session-filter="all"]').click()
   await page.waitForTimeout(220)
 
-  await page.locator('#sessionSearch').fill('Anyplane')
+  const searchTerm = await page.evaluate(async () => {
+    const sessions = await (await fetch('/api/sessions')).json()
+    const first = sessions.find((item) => item.cwd) || sessions[0] || {}
+    const cwd = String(first.cwd || '')
+    const segment = cwd.split(/[\\/]/).filter(Boolean).pop() || ''
+    return (segment || String(first.title || first.lastPrompt || 'a')).slice(0, 6)
+  })
+  await page.locator('#sessionSearch').fill(searchTerm)
   await page.waitForTimeout(180)
   assert(await page.locator('#sessionSearchRoot').evaluate((el) => el.classList.contains('is-open')))
   assert((await page.locator('.sidebar-search .u429-o').count()) > 0)
@@ -129,7 +139,7 @@ async function main() {
   assert((await page.locator('#promptInput').getAttribute('placeholder')).includes('Codex'))
   await page.screenshot({ path: path.join(OUTPUT_DIR, 'dual-backend.png') })
 
-  const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light' })
+  const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light', bypassCSP: true })
   const mobile = await mobileContext.newPage()
   watch(mobile, 'mobile')
   await mobile.goto(BASE_URL, { waitUntil: 'domcontentloaded' })
