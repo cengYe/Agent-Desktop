@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { spawn, spawnSync, type Subprocess } from 'bun'
 import {
   childEnv,
+  claudeSpawnArgv,
   errorMessage,
   log,
   pumpLines,
@@ -246,7 +247,7 @@ export class ClaudeSession {
 
     log(`[session ${this.key}] spawn: ${cmd} ${args.join(' ')}`)
     try {
-      this.proc = spawn([cmd, ...args], {
+      this.proc = spawn(claudeSpawnArgv(args, cmd), {
         cwd: this.opts.cwd,
         stdin: 'pipe',
         stdout: 'pipe',

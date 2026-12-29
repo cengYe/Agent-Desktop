@@ -1231,8 +1231,8 @@ async function probeClaudeAuth(): Promise<string> {
   if (claudeAuthProbe && Date.now() - claudeAuthProbe.at < 60_000) return claudeAuthProbe.state
   let state = 'unknown'
   try {
-    const { childEnv, resolveClaudeCommand } = await import('./util')
-    const proc = Bun.spawn([resolveClaudeCommand(), 'auth', 'status', '--json'], {
+    const { childEnv, claudeSpawnArgv } = await import('./util')
+    const proc = Bun.spawn(claudeSpawnArgv(['auth', 'status', '--json']), {
       stdout: 'pipe',
       stderr: 'ignore',
       stdin: 'ignore',

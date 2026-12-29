@@ -100,27 +100,55 @@ export async function pumpLines(
   }
 }
 
-/** 解析 claude 可执行文件：AGENT_DESKTOP_CLAUDE_PATH > PATH 中的 claude（优先 .exe） */
+/** 从候选路径选择真实可执行文件：.exe > .cmd/.bat > 原始 shim。 */
+export function pickClaudeCommand(existing: string[], fallback = 'claude'): string {
+  const exe = existing.find((p) => /\.exe$/i.test(p))
+  if (exe) return exe
+  const cmd = existing.find((p) => /\.(cmd|bat)$/i.test(p))
+  if (cmd) return cmd
+  return existing[0] || fallback
+}
+
+/** 解析 claude 可执行文件：AGENT_DESKTOP_CLAUDE_PATH > 真实的 claude.exe > .cmd > PATH 中的 claude */
 export function resolveClaudeCommand(): string {
   const explicit = process.env.AGENT_DESKTOP_CLAUDE_PATH
   if (explicit && existsSync(explicit)) return explicit
+  const existing: string[] = []
   try {
     const out = Bun.spawnSync(process.platform === 'win32' ? ['where.exe', 'claude'] : ['which', 'claude'], {
       stdout: 'pipe',
       stderr: 'ignore',
       stdin: 'ignore',
     })
-    const candidates = out.stdout
-      .toString()
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-    const existing = candidates.filter((p) => existsSync(p))
-    const exe = existing.find((p) => p.toLowerCase().endsWith('.exe'))
-    const picked = exe ?? existing[0]
-    if (picked) return picked
+    for (const line of out.stdout.toString().split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
+      if (existsSync(line)) existing.push(line)
+    }
   } catch {}
-  return 'claude'
+  if (process.platform === 'win32') {
+    const dirs = new Set<string>()
+    for (const p of existing) dirs.add(dirname(p))
+    if (process.env.APPDATA) dirs.add(join(process.env.APPDATA, 'npm'))
+    dirs.add(join(homedir(), '.local', 'bin'))
+    dirs.add(join(homedir(), '.bun', 'bin'))
+    for (const dir of dirs) {
+      const pkgExe = join(dir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
+      if (existsSync(pkgExe)) existing.push(pkgExe)
+      for (const name of ['claude.exe', 'claude.cmd']) {
+        const candidate = join(dir, name)
+        if (existsSync(candidate)) existing.push(candidate)
+      }
+    }
+  }
+  return pickClaudeCommand(existing)
+}
+
+/** 生成可执行文件 + 参数的 argv；Windows 下 .cmd/.bat shim 通过 cmd.exe 启动。 */
+export function claudeSpawnArgv(args: string[], cmd = resolveClaudeCommand()): string[] {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd)) {
+    const comspec = process.env.ComSpec || join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')
+    return [comspec, '/d', '/s', '/c', 'call', cmd, ...args]
+  }
+  return [cmd, ...args]
 }
 
 /** 解析 codex 可执行文件：AGENT_DESKTOP_CODEX_PATH > PATH 中的真实 codex.exe > PATH */

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { buildClaudeArgs } from '../server/claude-session'
 import { WsRpcClient } from '../server/codex-rpc'
 import { mapPermissionMode } from '../server/codex'
+import { pickClaudeCommand } from '../server/util'
 
 describe('connection modes', () => {
   test('agent mode keeps original Claude CLI arguments', () => {
@@ -43,6 +44,15 @@ describe('connection modes', () => {
     expect(mapPermissionMode('auto')).toEqual({ approvalPolicy: 'never', sandbox: 'workspace-write' })
     expect(mapPermissionMode('bypassPermissions')).toEqual({ approvalPolicy: 'never', sandbox: 'danger-full-access' })
     expect(mapPermissionMode('plan')).toEqual({ approvalPolicy: 'on-request', sandbox: 'read-only' })
+  })
+
+  test('claude command prefers real .exe over npm shims', () => {
+    const root = 'C:\\Users\\demo\\AppData\\Roaming\\npm'
+    expect(pickClaudeCommand([`${root}\\claude`, `${root}\\claude.cmd`])).toBe(`${root}\\claude.cmd`)
+    expect(
+      pickClaudeCommand([`${root}\\claude`, `${root}\\claude.cmd`, `${root}\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe`]),
+    ).toBe(`${root}\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe`)
+    expect(pickClaudeCommand([])).toBe('claude')
   })
 
   test('WebSocket RPC client speaks JSON-RPC over ws://', async () => {
