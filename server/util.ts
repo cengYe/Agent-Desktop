@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 export const DATA_DIR = process.env.AGENT_DESKTOP_DATA_DIR || join(homedir(), '.agent-desktop')
 export const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
@@ -123,11 +123,32 @@ export function resolveClaudeCommand(): string {
   return 'claude'
 }
 
-/** 解析 codex 可执行文件：AGENT_DESKTOP_CODEX_PATH > PATH */
+/** 解析 codex 可执行文件：AGENT_DESKTOP_CODEX_PATH > PATH 中的真实 codex.exe > PATH */
 export function resolveCodexCommand(): string {
   const explicit = process.env.AGENT_DESKTOP_CODEX_PATH
   if (explicit && existsSync(explicit)) return explicit
-  const found = Bun.which('codex') ?? (process.platform === 'win32' ? Bun.which('codex.cmd') ?? Bun.which('codex.exe') : null)
+  if (process.platform === 'win32') {
+    const pkg = process.arch === 'arm64'
+      ? { name: '@openai/codex-win32-arm64', triple: 'aarch64-pc-windows-msvc' }
+      : { name: '@openai/codex-win32-x64', triple: 'x86_64-pc-windows-msvc' }
+    const roots: string[] = []
+    try {
+      const out = Bun.spawnSync(['where.exe', 'codex'], { stdout: 'pipe', stderr: 'ignore', stdin: 'ignore' })
+      for (const line of out.stdout.toString().split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
+        roots.push(join(dirname(line), 'node_modules'))
+      }
+    } catch {}
+    if (process.env.APPDATA) roots.push(join(process.env.APPDATA, 'npm', 'node_modules'))
+    for (const root of roots) {
+      const candidates = [
+        join(root, '@openai', 'codex', 'node_modules', pkg.name, 'vendor', pkg.triple, 'bin', 'codex.exe'),
+        join(root, pkg.name, 'vendor', pkg.triple, 'bin', 'codex.exe'),
+        join(root, pkg.name, 'bin', 'codex.exe'),
+      ]
+      for (const candidate of candidates) if (existsSync(candidate)) return candidate
+    }
+  }
+  const found = Bun.which('codex') ?? (process.platform === 'win32' ? Bun.which('codex.exe') ?? Bun.which('codex.cmd') : null)
   return found || 'codex'
 }
 

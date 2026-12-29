@@ -8,6 +8,7 @@ import {
   type ApprovalDecision,
   type BackendName,
   type CliMessage,
+  type ConnectionMode,
   type HistoryMessage,
   type PendingApproval,
   type SessionRow,
@@ -46,6 +47,7 @@ import { codexRuntime, type CodexSession } from './codex'
 import { readHistoryForThread } from './codex-history'
 import { listThreadsFromDisk } from './codex-discovery'
 import { FsBrowseError, listDirectories, readGitInfo } from './fsbrowse'
+import { getSessionMode, normalizeMode } from './session-modes'
 
 export interface WSData {
   key: string
@@ -129,6 +131,32 @@ export function keyForClaudeExisting(sessionId: string, cwd: string): string {
 
 export function keyForCodexExisting(threadId: string): string {
   return `x|${threadId}`
+}
+
+// ---------------------------------------------------------------------------
+// Connection mode (agent = 现有实现, desktop = 参考官方桌面版协议)
+// ---------------------------------------------------------------------------
+
+function sessionIdOfKey(key: string): string | undefined {
+  return backendOf(key) === 'codex' ? splitCodexThreadId(key) : splitClaudeKey(key)?.sessionId
+}
+
+function modeOfKey(key: string, hub?: Hub): ConnectionMode {
+  const opt = hub?.spawnOpts?.mode
+  if (opt === 'desktop' || opt === 'agent') return opt
+  const id = hub?.sessionId ?? sessionIdOfKey(key)
+  return getSessionMode(backendOf(key), id)
+}
+
+function persistHubMode(hub: Hub): void {
+  if (hub.spawnOpts?.mode === undefined) hub.spawnOpts = { ...hub.spawnOpts, mode: modeOfKey(hub.key, hub) }
+}
+
+function applyHubMode(hub: Hub, value: unknown): void {
+  // 界面不再提供模式选择；只有显式设置 AGENT_DESKTOP_LEGACY_AGENT=1 才启用旧实现
+  if (process.env.AGENT_DESKTOP_LEGACY_AGENT !== '1') return
+  if (value !== 'desktop' && value !== 'agent') return
+  hub.spawnOpts = { ...hub.spawnOpts, mode: value }
 }
 
 // ---------------------------------------------------------------------------
@@ -257,6 +285,7 @@ export function statusOf(key: string, liveHint?: { status: string; pid: number }
       tailing: false,
       goal: null,
       capabilities: CAPABILITIES.codex,
+      mode: modeOfKey(key, hub),
     }
   }
   const s = claudeProcesses.get(key)
@@ -283,6 +312,7 @@ export function statusOf(key: string, liveHint?: { status: string; pid: number }
     liveStatus: live?.status,
     goal: null,
     capabilities: CAPABILITIES.claude,
+    mode: modeOfKey(key, hub),
   }
 }
 
@@ -417,6 +447,7 @@ function rekeyHub(hub: Hub, oldKey: string, newKey: string, newSessionId: string
     codexRuntime.rekey(oldKey, newKey)
     if (hub.spawnOpts) hub.spawnOpts.resumeThreadId = newSessionId
   }
+  persistHubMode(hub)
   for (const ws of hub.clients) ws.data.key = newKey
 }
 
@@ -468,6 +499,7 @@ function sessionCallbacks(hub: Hub) {
           }
         }
         hub.sessionId = sid
+        persistHubMode(hub)
       }
       broadcast(hub, { kind: 'cli', msg })
       if (msg.type === 'result') {
@@ -540,6 +572,7 @@ function ensureClaude(hub: Hub, opts?: Record<string, unknown>): ClaudeSession |
     cwd: parsed.cwd,
     resumeSessionId: parsed.resumeSessionId,
     forkFromSessionId: parsed.forkFromSessionId,
+    mode: modeOfKey(hub.key, hub),
     ...hub.spawnOpts,
     ...opts,
   } as ClaudeSpawnOpts
@@ -549,6 +582,7 @@ function ensureClaude(hub: Hub, opts?: Record<string, unknown>): ClaudeSession |
   }
   if (hub.sessionId) spawnOpts.resumeSessionId = hub.sessionId
   hub.spawnOpts = spawnOpts as Record<string, any>
+  persistHubMode(hub)
   try {
     const s = claudeProcesses.ensure(hub.key, spawnOpts, callbacksFor(hub))
     stopTailer(hub)
@@ -585,10 +619,12 @@ async function ensureCodex(hub: Hub, opts?: Record<string, unknown>): Promise<Co
   const spawnOpts = {
     cwd: parsed.cwd,
     resumeThreadId: parsed.resumeThreadId,
+    mode: modeOfKey(hub.key, hub),
     ...hub.spawnOpts,
     ...opts,
   }
   hub.spawnOpts = spawnOpts
+  persistHubMode(hub)
   const s = codexRuntime.ensure(hub.key, spawnOpts, callbacksFor(hub))
   s.syncClients(hub.clients.size)
   try {
@@ -726,6 +762,8 @@ function handleClientMessage(hub: Hub, raw: string, ws?: ServerWebSocket<WSData>
   }
   switch (data.kind) {
     case 'attach': {
+      if (data.mode) applyHubMode(hub, data.mode)
+      if (data.opts?.mode) applyHubMode(hub, data.opts.mode)
       if (backendOf(hub.key) === 'codex') {
         if (data.warm === true || data.opts || hub.key.startsWith('x|')) void ensureCodex(hub, data.opts)
         else pushStatus(hub)
@@ -870,6 +908,7 @@ function handleClientMessage(hub: Hub, raw: string, ws?: ServerWebSocket<WSData>
         break
       }
       const otherVariables = Object.fromEntries(Object.entries(variables).filter(([k]) => k !== 'CLAUDE_CODE_EFFORT_LEVEL'))
+      const effort = variables.CLAUDE_CODE_EFFORT_LEVEL
       const s = claudeProcesses.get(hub.key)
       if (!s || s.exited) {
         if (Object.keys(otherVariables).length > 0) hub.pendingEnv = { ...hub.pendingEnv, ...otherVariables }
@@ -877,10 +916,14 @@ function handleClientMessage(hub: Hub, raw: string, ws?: ServerWebSocket<WSData>
         break
       }
       try {
-        s.write({ type: 'update_environment_variables', variables })
+        // 与官方 SDK 一致：会话内调整思考强度走 apply_flag_settings，而不是环境变量消息
+        if (effort) s.sendControl('apply_flag_settings', { settings: { effortLevel: effort } })
+        if (Object.keys(otherVariables).length > 0) {
+          s.write({ type: 'update_environment_variables', variables: otherVariables })
+        }
         pushStatus(hub)
       } catch (e) {
-        broadcastError(hub, `更新环境变量失败: ${errorMessage(e)}`)
+        broadcastError(hub, `更新思考强度失败: ${errorMessage(e)}`)
         pushStatus(hub)
       }
       break
@@ -939,7 +982,12 @@ function handleClientMessage(hub: Hub, raw: string, ws?: ServerWebSocket<WSData>
       }
       const newKey = `b|${encodeURIComponent(parsed.cwd)}|${sourceSid}`
       const newHub = getHub(newKey)
-      newHub.spawnOpts = { ...newHub.spawnOpts, cwd: parsed.cwd, forkFromSessionId: sourceSid }
+      newHub.spawnOpts = {
+        ...newHub.spawnOpts,
+        cwd: parsed.cwd,
+        forkFromSessionId: sourceSid,
+        mode: modeOfKey(hub.key, hub),
+      }
       if (hub.spawnOpts.model) newHub.spawnOpts.model = hub.spawnOpts.model
       if (hub.spawnOpts.permissionMode) newHub.spawnOpts.permissionMode = hub.spawnOpts.permissionMode
       if (hub.spawnOpts.effort) newHub.spawnOpts.effort = hub.spawnOpts.effort
@@ -980,6 +1028,7 @@ function claudeRow(s: ReturnType<typeof listClaudeSessions>[number]): SessionRow
     status: s.status,
     live: s.live,
     backend: 'claude',
+    mode: getSessionMode('claude', s.sessionId),
     gitBranch: git?.branch,
     ...(s.cwd && !existsSync(s.cwd) ? { dirExists: false } : {}),
     managed: statusOf(key, s.live ? { status: s.status, pid: s.live.pid } : null, false),
@@ -1033,6 +1082,7 @@ async function listCodexRows(): Promise<SessionRow[]> {
       sizeBytes: 0,
       status,
       backend: 'codex',
+      mode: getSessionMode('codex', id),
       gitBranch: git?.branch,
       managed: statusOf(key, null, false),
     })
@@ -1048,11 +1098,16 @@ export async function listAllSessions(): Promise<SessionRow[]> {
   return [...codexRows, ...claudeResult].sort((a, b) => b.mtime - a.mtime)
 }
 
-export function createSessionKey(cwd: string, backend: string): { key: string; slug: string; backend: BackendName } {
+export function createSessionKey(
+  cwd: string,
+  backend: string,
+  mode?: unknown,
+): { key: string; slug: string; backend: BackendName; mode: ConnectionMode } {
+  const resolvedMode = normalizeMode(mode)
   if (backend === 'codex') {
-    return { key: `xn|${encodeURIComponent(cwd)}`, slug: 'codex', backend: 'codex' }
+    return { key: `xn|${encodeURIComponent(cwd)}`, slug: 'codex', backend: 'codex', mode: resolvedMode }
   }
-  return { key: `n|${encodeURIComponent(cwd)}`, slug: sanitizePath(cwd), backend: 'claude' }
+  return { key: `n|${encodeURIComponent(cwd)}`, slug: sanitizePath(cwd), backend: 'claude', mode: resolvedMode }
 }
 
 // ---------- archive / restore / rename ----------
@@ -1233,11 +1288,11 @@ export async function handleApi(req: Request, url: URL): Promise<Response | unde
   }
 
   if (pathname === '/api/sessions' && req.method === 'POST') {
-    const body = await readJsonBody<{ cwd?: string; backend?: string }>(req)
+    const body = await readJsonBody<{ cwd?: string; backend?: string; mode?: string }>(req)
     if (!body.cwd) return json({ error: '缺少 cwd' }, { status: 400 })
     const cwd = resolve(body.cwd)
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return json({ error: `目录不存在: ${cwd}` }, { status: 400 })
-    return json(createSessionKey(cwd, body.backend === 'codex' ? 'codex' : 'claude'))
+    return json(createSessionKey(cwd, body.backend === 'codex' ? 'codex' : 'claude', body.mode))
   }
 
   if (pathname === '/api/sessions/rename' && req.method === 'POST') {

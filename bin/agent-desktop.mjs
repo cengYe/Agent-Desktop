@@ -14,7 +14,7 @@ const IS_WIN = process.platform === 'win32'
 
 const HELP = `Agent-Desktop ${PACKAGE.version}
 
-桌面优先的本地 CCode / Codex 图形操作台，内置引擎直接驱动本机已安装的 claude 与 codex CLI。
+桌面优先的本地 Claude / Codex 图形操作台，内置引擎直接驱动本机已安装的 claude 与 codex CLI。
 
 用法:
   agent-desktop [选项]

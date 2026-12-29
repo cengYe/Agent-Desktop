@@ -1,0 +1,11 @@
+{
+  "name": "Agent-Desktop",
+  "short_name": "Agent-Desktop",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#fafafa",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

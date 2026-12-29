@@ -4,8 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#1b1a18" />
-    <title>Agent-Desktop · CCode &amp; Codex 桌面操作台</title>
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>Agent Desktop</title>
     <!--
       Lucian UX/UI Prompt #417 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#417
       Lucian UX/UI Prompt #452 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#452
@@ -21,6 +22,26 @@
   </head>
   <body>
     <div id="app" class="app-shell ux">
+      <header class="native-titlebar" id="nativeTitlebar" aria-label="窗口标题栏">
+        <div class="native-titlebar-drag" id="nativeTitlebarDrag">
+          <span class="native-titlebar-logo" aria-hidden="true">
+            <svg viewBox="0 0 20 20"><defs><clipPath id="tb20"><rect width="20" height="20" rx="5"/></clipPath></defs><g clip-path="url(#tb20)"><path d="M4.53 7.03 8.13 10.63 4.53 14.22"/><path d="M9.38 14.22h3.91"/><path class="mk-spark" d="M14.53 0.47Q15.14 4.55 19.22 5.16Q15.14 5.77 14.53 9.84Q13.92 5.77 9.84 5.16Q13.92 4.55 14.53 0.47Z"/></g></svg>
+          </span>
+          <span class="native-titlebar-name">Agent Desktop</span>
+        </div>
+        <div class="native-titlebar-actions">
+          <button type="button" data-window-action="minimize" aria-label="最小化" title="最小化">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.6 6h8.8"/></svg>
+          </button>
+          <button type="button" data-window-action="maximize" id="nativeMaxBtn" aria-label="最大化" title="最大化">
+            <svg class="win-max" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.6" y="1.6" width="8.8" height="8.8" rx="1.3"/></svg>
+            <svg class="win-restore" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.4" y="3.4" width="7.2" height="7.2" rx="1.2"/><path d="M3.7 2.8V2A.8.8 0 0 1 4.5 1.2h5.3a.8.8 0 0 1 .8.8v5.3a.8.8 0 0 1-.8.8h-.8"/></svg>
+          </button>
+          <button type="button" class="is-close" data-window-action="close" aria-label="关闭" title="关闭">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 2 8 8M10 2 2 10"/></svg>
+          </button>
+        </div>
+      </header>
       <div id="connectionBanner" class="connection-banner" role="status" hidden>
         <span class="connection-banner-dot" aria-hidden="true"></span>
         <span id="connectionBannerText">正在连接本地引擎…</span>
@@ -41,13 +62,6 @@
         <div class="ux u417 app-sidebar-wrap" id="sidebarRoot">
           <aside class="u417-sb app-sidebar" id="sidebar" aria-label="历史会话">
             <div class="u417-hd">
-              <span class="u417-mk" aria-hidden="true">
-                <svg viewBox="0 0 20 20"><defs><clipPath id="mk20"><rect width="20" height="20" rx="5"/></clipPath></defs><g clip-path="url(#mk20)"><path d="M4.53 7.03 8.13 10.63 4.53 14.22"/><path d="M9.38 14.22h3.91"/><path class="mk-spark" d="M14.53 0.47Q15.14 4.55 19.22 5.16Q15.14 5.77 14.53 9.84Q13.92 5.77 9.84 5.16Q13.92 4.55 14.53 0.47Z"/></g></svg>
-              </span>
-              <div class="u417-brand u417-lb">
-                <b>Agent-Desktop</b>
-                <small>Agent Console</small>
-              </div>
               <button type="button" class="u417-rail-new" id="railNewSession" aria-label="新建会话" title="新建会话">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11"/></svg>
               </button>
@@ -65,7 +79,7 @@
             <div class="ux u429 sidebar-search u417-lb" id="sessionSearchRoot">
               <div class="u429-w">
                 <label class="u429-f">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.3"/><path d="m13.2 13.2 3.6 3.6"/></svg>
                   <input class="u429-in" id="sessionSearch" type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-label="搜索历史会话" placeholder="搜索历史会话" autocomplete="off" spellcheck="false" />
                   <kbd class="u429-kb" aria-hidden="true">/</kbd>
                 </label>
@@ -76,7 +90,7 @@
 
             <div class="u417-filter u417-lb" role="tablist" aria-label="会话来源">
               <button type="button" class="is-active" data-session-filter="all" role="tab" aria-selected="true">全部</button>
-              <button type="button" data-session-filter="claude" role="tab" aria-selected="false">CCode</button>
+              <button type="button" data-session-filter="claude" role="tab" aria-selected="false">Claude</button>
               <button type="button" data-session-filter="codex" role="tab" aria-selected="false">Codex</button>
             </div>
 
@@ -87,7 +101,7 @@
               <div id="sessionListEmpty" class="u417-empty u417-lb" hidden>
                 <span aria-hidden="true">∅</span>
                 <b>没有匹配的会话</b>
-                <small>调整搜索词，或新建 CCode / Codex 会话</small>
+                <small>调整搜索词，或新建 Claude / Codex 会话</small>
               </div>
               <div id="sessionListLoading" class="u417-empty u417-lb">
                 <span class="spinner" aria-hidden="true"></span>
@@ -113,6 +127,7 @@
               <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5"/></svg>
             </button>
           </aside>
+          <div class="pane-resizer pane-resizer-sidebar" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-label="拖动调整会话栏宽度"></div>
         </div>
 
         <main class="center-pane" id="centerPane">
@@ -128,11 +143,6 @@
                 <span id="sessionStatusPill" class="status-pill" data-state="offline">
                   <i aria-hidden="true"></i><span>离线</span>
                 </span>
-              </div>
-              <div class="topbar-meta">
-                <span class="path-text" id="sessionCwd">尚未选择工作目录</span>
-                <span class="meta-sep" id="branchSep" hidden>·</span>
-                <span class="branch-pill" id="sessionBranch" hidden></span>
               </div>
             </div>
             <div class="topbar-actions">
@@ -180,7 +190,7 @@
                   </div>
                   <span class="eyebrow">AI AGENT WORKSPACE</span>
                   <h1 id="emptyTitle">从一个清晰的指令开始</h1>
-                  <p id="emptyDescription">选择左侧历史会话继续工作，或新建 CCode / Codex 会话。实时输出、工具调用与审批会显示在这里。</p>
+                  <p id="emptyDescription">选择左侧历史会话继续工作，或新建 Claude / Codex 会话。实时输出、工具调用与审批会显示在这里。</p>
                   <div class="empty-actions" id="emptyActions">
                     <button type="button" class="empty-primary" id="emptyNewSession">新建会话</button>
                     <button type="button" class="empty-secondary" id="emptyOpenPalette">打开命令面板 <kbd>Ctrl K</kbd></button>
@@ -200,7 +210,7 @@
             </button>
 
             <div class="composer-wrap" id="composerWrap">
-              <!-- Lucian UX/UI Prompt #452 · AI prompt box · adapted as the CCode / Codex command composer -->
+              <!-- Lucian UX/UI Prompt #452 · AI prompt box · adapted as the Claude / Codex command composer -->
               <div class="ux u452 app-composer" id="composer">
                 <div class="u452-box composer-box" id="composerBox">
                   <i class="u452-glow" aria-hidden="true"></i>
@@ -210,7 +220,7 @@
                     <button type="button" id="jumpApprovalBtn">查看审批</button>
                   </div>
                   <div class="attachment-tray" id="attachmentTray" hidden></div>
-                  <textarea class="u452-ta composer-ta" id="promptInput" rows="1" aria-label="发送给 AI Agent 的指令" placeholder="向 CCode 或 Codex 发送指令… Enter 发送，Shift+Enter 换行" spellcheck="false"></textarea>
+                  <textarea class="u452-ta composer-ta" id="promptInput" rows="1" aria-label="发送给 AI Agent 的指令" placeholder="向 Claude 或 Codex 发送指令… Enter 发送，Shift+Enter 换行" spellcheck="false"></textarea>
                   <div class="u452-bar composer-bar">
                     <button type="button" class="u452-add" id="attachBtn" aria-label="添加图片或文件" title="添加图片或文件（支持拖拽文件到窗口，输入框内 Ctrl+V 粘贴图片）">
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -233,6 +243,7 @@
                     <button type="button" class="u452-send" id="sendBtn" aria-label="发送" aria-disabled="true">
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5.5M6 11l6-6 6 6"/></svg>
                       <i class="u452-sq" aria-hidden="true"></i>
+                      <span class="send-tooltip" aria-hidden="true"><span class="tip-stop"><b>Stop</b><i>Esc</i></span><span class="tip-send"><b>Send</b><kbd>↵</kbd></span></span>
                     </button>
                   </div>
                 </div>
@@ -240,8 +251,13 @@
                 <p class="u452-live" id="composerLive" role="status"></p>
               </div>
               <div class="composer-footnote" id="composerFootnote">
-                <span><i class="foot-dot" aria-hidden="true"></i>本机执行 · 仅监听 127.0.0.1</span>
-                <span id="sendModeHint">忙碌时输入内容回车会排队发送</span>
+                <span class="composer-dir">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.8 6.2a1.4 1.4 0 0 1 1.4-1.4h3.2l1.6 1.7h6.8a1.4 1.4 0 0 1 1.4 1.4v6.3a1.4 1.4 0 0 1-1.4 1.4H4.2a1.4 1.4 0 0 1-1.4-1.4Z"/></svg>
+                  <span class="path-text" id="sessionCwd">尚未选择工作目录</span>
+                  <span class="meta-sep" id="branchSep" hidden>·</span>
+                  <span class="branch-pill" id="sessionBranch" hidden></span>
+                </span>
+                <span class="composer-status"><i class="foot-dot" aria-hidden="true"></i><span id="sendModeHint">忙碌时输入内容回车会排队发送</span></span>
               </div>
             </div>
           </section>
@@ -270,6 +286,7 @@
             <section class="u416-pn inspector-pn" data-inspector-panel="meta" role="tabpanel" tabindex="0" id="inspectorMeta"></section>
           </div>
         </div>
+        <div class="pane-resizer pane-resizer-inspector" id="inspectorResizer" role="separator" aria-orientation="vertical" aria-label="拖动调整详情栏宽度"></div>
       </div>
 
       <div class="overlay-backdrop" id="drawerBackdrop" hidden></div>
@@ -299,7 +316,7 @@
             <div>
               <span class="eyebrow">NEW SESSION</span>
               <h2 id="newSessionTitle">新建 AI 会话</h2>
-              <p>选择 CCode 或 Codex 后端及项目目录。所有会话仅在本机运行，直接驱动已安装的 CLI。</p>
+              <p>选择 Claude 或 Codex 后端及项目目录。所有会话仅在本机运行，直接驱动已安装的 CLI。</p>
             </div>
             <button type="button" class="icon-btn" id="newSessionClose" aria-label="关闭新建会话">
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
@@ -308,7 +325,7 @@
           <div class="new-session-backends" role="radiogroup" aria-label="选择会话后端">
             <button type="button" class="new-backend is-active" data-new-backend="claude" role="radio" aria-checked="true">
               <span class="new-backend-mark" aria-hidden="true">CC</span>
-              <span><b>CCode</b><small>CCode 会话、工具与检查点</small></span>
+              <span><b>Claude</b><small>Claude 会话、工具与检查点</small></span>
             </button>
             <button type="button" class="new-backend" data-new-backend="codex" role="radio" aria-checked="false">
               <span class="new-backend-mark is-codex" aria-hidden="true">CX</span>

@@ -8,6 +8,7 @@
   },
   "files": [
     "bin",
+    "desktop",
     "public",
     "server",
     "server.ts",
@@ -27,7 +28,7 @@
     "doctor": "node bin/agent-desktop.mjs doctor"
   },
   "keywords": [
-    "ccode",
+    "claude",
     "claude-code",
     "codex",
     "agent-desktop",

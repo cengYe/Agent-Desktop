@@ -1,5 +1,8 @@
 export type BackendName = 'claude' | 'codex'
 
+/** agent = 现有本地引擎实现；desktop = 参考 Claude Desktop / Codex 桌面版的连接协议 */
+export type ConnectionMode = 'agent' | 'desktop'
+
 export interface HistoryBlock {
   kind: 'text' | 'thinking' | 'tool_use' | 'tool_result' | 'image'
   text?: string
@@ -85,6 +88,7 @@ export interface SessionState {
   exited?: boolean
   exitCode?: number
   capabilities?: Record<string, unknown>
+  mode?: ConnectionMode
 }
 
 export interface SessionRow {
@@ -99,6 +103,7 @@ export interface SessionRow {
   status: 'busy' | 'idle' | 'waiting' | 'offline'
   live?: { pid: number; startedAt?: string; kind?: string }
   backend: BackendName
+  mode?: ConnectionMode
   gitBranch?: string
   dirExists?: boolean
   managed: SessionState

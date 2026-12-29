@@ -81,6 +81,12 @@ if (-not (Test-AgentDesktop)) {
 }
 
 $appUrl = "$baseUrl/"
+$nativeHost = Join-Path $root 'desktop\AgentDesktop.exe'
+if ($env:AGENT_DESKTOP_EDGE -ne '1' -and (Test-Path -LiteralPath $nativeHost -PathType Leaf)) {
+  Start-Process -FilePath $nativeHost -ArgumentList @($appUrl)
+  exit 0
+}
+
 $edgeCandidates = @(
   "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
   "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",

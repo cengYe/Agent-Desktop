@@ -20,24 +20,15 @@ const ADAPTER_FOR = 'local engine (claude + codex)'
 function openDesktopWindow(url: string): void {
   try {
     if (process.platform === 'win32') {
-      const edgeCandidates = [
-        join(process.env['ProgramFiles(x86)'] || '', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-        join(process.env.ProgramFiles || '', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-        join(process.env.LOCALAPPDATA || '', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      ]
-      const edge = edgeCandidates.find((candidate) => candidate && existsSync(candidate))
-      if (edge) {
-        const profile = join(process.env.LOCALAPPDATA || homedir(), 'AgentDesktop', 'EdgeProfile')
-        const child = spawn(edge, [
-          `--app=${url}`,
-          '--window-size=1440,930',
-          `--user-data-dir=${profile}`,
-          '--no-first-run',
-          '--disable-features=msEdgeFirstRunExperience',
-        ], { detached: true, stdio: 'ignore', windowsHide: false })
+      const nativeHost = join(import.meta.dir, 'desktop', 'AgentDesktop.exe')
+      if (process.env.AGENT_DESKTOP_EDGE !== '1' && existsSync(nativeHost)) {
+        const child = spawn(nativeHost, [url], { detached: true, stdio: 'ignore', windowsHide: false })
+        child.on('error', () => openEdgeWindow(url))
         child.unref()
         return
       }
+      openEdgeWindow(url)
+      return
     }
     const command = process.platform === 'darwin' ? 'open' : 'xdg-open'
     const child = spawn(command, [url], { detached: true, stdio: 'ignore' })
@@ -47,11 +38,34 @@ function openDesktopWindow(url: string): void {
   }
 }
 
+function openEdgeWindow(url: string): void {
+  const edgeCandidates = [
+    join(process.env['ProgramFiles(x86)'] || '', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    join(process.env.ProgramFiles || '', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    join(process.env.LOCALAPPDATA || '', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+  ]
+  const edge = edgeCandidates.find((candidate) => candidate && existsSync(candidate))
+  if (!edge) {
+    console.warn('[agent-desktop] Native host and Edge were not found; open', url, 'in a browser.')
+    return
+  }
+  const profile = join(process.env.LOCALAPPDATA || homedir(), 'AgentDesktop', 'EdgeProfile')
+  const child = spawn(edge, [
+    `--app=${url}`,
+    '--window-size=1440,930',
+    `--user-data-dir=${profile}`,
+    '--no-first-run',
+    '--disable-features=msEdgeFirstRunExperience',
+  ], { detached: true, stdio: 'ignore', windowsHide: false })
+  child.unref()
+}
+
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',

@@ -404,13 +404,48 @@ function effortDisplayLabel() {
 function setTheme(theme, persist = true) {
   state.theme = theme === 'dark' ? 'dark' : 'light'
   document.documentElement.dataset.theme = state.theme
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', state.theme === 'dark' ? '#0c0d0f' : '#f7f5ef')
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', state.theme === 'dark' ? '#eeede9' : '#ffffff')
+  try { window.chrome?.webview?.postMessage(JSON.stringify({ type: 'theme', theme: state.theme })) } catch {}
   if (persist) localStorage.setItem('agent-desktop.theme', state.theme)
 }
 
 function toggleTheme() {
   setTheme(state.theme === 'dark' ? 'light' : 'dark')
   showToast(state.theme === 'dark' ? '已切换到深色主题' : '已切换到浅色主题')
+}
+
+function setupNativeShell() {
+  const webview = window.chrome?.webview
+  if (!webview) return
+  document.body.classList.add('native-shell')
+  const send = (action) => {
+    try { webview.postMessage(JSON.stringify({ type: 'window', action })) } catch {}
+  }
+  const drag = document.getElementById('nativeTitlebarDrag')
+  if (drag) {
+    drag.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return
+      if (event.detail === 2) {
+        send('maximize')
+        return
+      }
+      send('drag')
+    })
+  }
+  $$('#nativeTitlebar [data-window-action]').forEach((button) => {
+    button.addEventListener('click', () => send(button.dataset.windowAction))
+  })
+  try {
+    webview.addEventListener('message', (event) => {
+      try {
+        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data
+        if (data?.type !== 'window-state') return
+        document.body.classList.toggle('is-maximized', Boolean(data.maximized))
+        const maxBtn = document.getElementById('nativeMaxBtn')
+        if (maxBtn) maxBtn.setAttribute('title', data.maximized ? '还原' : '最大化')
+      } catch {}
+    })
+  } catch {}
 }
 
 function setBackendAvailability(ready, message = '') {
@@ -435,11 +470,11 @@ function updateBackendFooter() {
   els.backendLabel.textContent = '本地引擎'
   const claudeState = state.backends?.claude?.state
   const stateText = claudeState === 'token' || claudeState === 'logged-in' || claudeState === 'ready'
-    ? 'CCode 已就绪'
+    ? 'Claude 已就绪'
     : claudeState === 'custom-provider'
       ? '自定义模型已就绪'
       : claudeState === 'unauthenticated'
-        ? 'CCode 待登录'
+        ? 'Claude 待登录'
         : '本地引擎已连接'
   els.backendSub.textContent = `${stateText} · 仅本机`
 }
@@ -1073,7 +1108,7 @@ function updateEmptyState() {
 
   if (!session) {
     els.emptyTitle.textContent = '从一个清晰的指令开始'
-    els.emptyDescription.textContent = '选择左侧历史会话继续工作，或新建 CCode / Codex 会话。实时输出、工具调用与审批会显示在这里。'
+    els.emptyDescription.textContent = '选择左侧历史会话继续工作，或新建 Claude / Codex 会话。实时输出、工具调用与审批会显示在这里。'
     els.emptyNewSession.textContent = '新建会话'
     els.quickPrompts.hidden = false
     return
@@ -1089,14 +1124,14 @@ function updateEmptyState() {
 
   if (session.dirExists === false) {
     els.emptyTitle.textContent = '工作目录已不存在'
-    els.emptyDescription.textContent = `无法在 ${session.cwd || '原目录'} 启动 ${session.backend === 'codex' ? 'Codex' : 'CCode'}。请新建一个指向有效目录的会话，或归档此会话。`
+    els.emptyDescription.textContent = `无法在 ${session.cwd || '原目录'} 启动 ${session.backend === 'codex' ? 'Codex' : 'Claude'}。请新建一个指向有效目录的会话，或归档此会话。`
     els.emptyNewSession.textContent = '新建会话'
     els.quickPrompts.hidden = true
     return
   }
 
   els.emptyTitle.textContent = session.sessionId === 'new' ? '新会话已就绪' : '从下一条指令继续'
-  const agentName = session.backend === 'codex' ? 'Codex' : 'CCode'
+  const agentName = session.backend === 'codex' ? 'Codex' : 'Claude'
   els.emptyDescription.textContent = session.sessionId === 'new'
     ? `当前目录：${session.cwd}。输入第一条指令后，${agentName} 会启动并把会话记录保存在本机。`
     : '这个历史会话还没有可显示的消息。你可以直接发送新指令继续当前会话。'
@@ -1180,29 +1215,31 @@ function renderAttachments() {
 
 function updateComposerState() {
   const session = state.activeSession
-  const agentName = session?.backend === 'codex' ? 'Codex' : 'CCode'
+  const agentName = session?.backend === 'codex' ? 'Codex' : 'Claude'
   const disabled = !session || session.dirExists === false
   const busy = Boolean(session) && isBusy()
   const hasInput = Boolean(els.promptInput.value.trim() || state.attachments.length > 0)
   els.promptInput.disabled = disabled
   els.attachBtn.disabled = disabled
   els.composer.classList.toggle('is-gen', busy)
+  const stopMode = busy && !hasInput
+  els.composer.classList.toggle('is-stop', stopMode)
   els.modelPill.disabled = disabled
   els.modePill.disabled = disabled
   els.effortPill.disabled = disabled
 
   let sendDisabled
   let sendLabel
-  if (busy) {
+  if (stopMode) {
     sendDisabled = false
     sendLabel = '停止生成'
   } else {
-    sendDisabled = disabled || !hasInput || !state.wsConnected
-    sendLabel = '发送'
+    sendDisabled = busy ? (!hasInput || !state.wsConnected) : (disabled || !hasInput || !state.wsConnected)
+    sendLabel = busy ? '发送（加入队列）' : '发送'
   }
   els.sendBtn.setAttribute('aria-disabled', String(sendDisabled))
   els.sendBtn.setAttribute('aria-label', sendLabel)
-  els.sendBtn.title = sendLabel
+  els.sendBtn.removeAttribute('title')
 
   let hint = ''
   if (!session) hint = ''
@@ -1259,7 +1296,7 @@ function composerModelItems() {
   const values = state.config.models?.length ? state.config.models : ['haiku', 'sonnet', 'opus', 'fable']
   for (const value of values) {
     const info = state.modelNames?.[value]
-    const detail = info?.id || info?.name || 'CCode 模型档位'
+    const detail = info?.id || info?.name || 'Claude 模型档位'
     items.push({
       value,
       label: MODEL_LABELS[value] || value,
@@ -1435,8 +1472,8 @@ function renderInspector() {
     : status.key === 'waiting'
       ? `${state.approvals.length || 1} 个操作等待审批`
       : status.key === 'idle'
-        ? (state.live.spawned ? 'CCode 进程在线，可立即继续' : '已加载历史，将在发送时启动 CLI')
-        : '发送首条消息时按需启动 CCode'
+        ? (state.live.spawned ? 'Claude 进程在线，可立即继续' : '已加载历史，将在发送时启动 CLI')
+        : '发送首条消息时按需启动 Claude'
 
   els.inspectorOverview.innerHTML = `
     <div class="inspector-state is-${status.key}">
@@ -1450,7 +1487,7 @@ function renderInspector() {
         ? `<div class="context-number"><b>${percent}%</b><span>${formatTokens(used)} / ${formatTokens(windowSize)} tokens</span></div>
            <div class="context-bar"><i style="width:${percent}%"></i></div>
            <div class="context-caption"><span>输入 ${formatTokens(context.inputTokens)}</span><span>缓存读取 ${formatTokens(context.cacheReadTokens)}</span></div>`
-        : '<div class="inspector-note">完成一轮对话后，这里会显示 CCode 当前上下文窗口占用。</div>'}
+        : '<div class="inspector-note">完成一轮对话后，这里会显示 Claude 当前上下文窗口占用。</div>'}
     </div>
     <div class="inspector-card">
       <div class="inspector-card-head"><b>累计用量</b><small>SESSION TOTAL</small></div>
@@ -1475,7 +1512,7 @@ function renderInspector() {
 
   const orderedTools = [...tools].reverse()
   if (!orderedTools.length) {
-    els.inspectorTools.innerHTML = `<div class="inspector-empty"><svg viewBox="0 0 24 24"><path d="m5 8 5 4-5 4M12.5 16.5H19"/></svg><b>还没有工具调用</b><small>CCode 执行命令、读写文件或搜索代码后，会在这里形成可跳转的工具轨迹。</small></div>`
+    els.inspectorTools.innerHTML = `<div class="inspector-empty"><svg viewBox="0 0 24 24"><path d="m5 8 5 4-5 4M12.5 16.5H19"/></svg><b>还没有工具调用</b><small>Claude 执行命令、读写文件或搜索代码后，会在这里形成可跳转的工具轨迹。</small></div>`
   } else {
     els.inspectorTools.innerHTML = `<div class="inspector-card-head" style="padding:3px 3px 2px"><b>工具轨迹</b><small>${orderedTools.length} CALLS</small></div>
       <div class="tool-traces">${orderedTools.map((tool) => {
@@ -1493,7 +1530,7 @@ function renderInspector() {
     ['工作目录', session.cwd || '未设置', 'mono wrap'],
     ['项目', projectName(session.cwd), ''],
     ['分支', session.gitBranch || session.branch || '—', 'mono'],
-    ['来源', session.backend === 'codex' ? 'Codex' : 'CCode', ''],
+    ['来源', session.backend === 'codex' ? 'Codex' : 'Claude', ''],
     ['会话 ID', session.sessionId || 'new', 'mono wrap'],
     ['会话键', session.key, 'mono wrap'],
     ['最后更新', session.mtime ? formatRelativeTime(session.mtime) : '—', ''],
@@ -1506,7 +1543,7 @@ function renderInspector() {
       <div class="inspector-kv">${metaRows.map(([key, value, cls]) => `<div class="inspector-kv-row"><span>${escapeHtml(key)}</span><b class="${cls}">${escapeHtml(value)}</b></div>`).join('')}</div>
       <button type="button" class="inspector-copy-btn" data-copy-cwd>复制工作目录</button>
     </div>
-    ${slashCommands.length ? `<div class="inspector-card"><div class="inspector-card-head"><b>可用斜杠命令</b><small>${slashCommands.length} COMMANDS</small></div><div class="slash-list">${slashCommands.slice(0, 10).map((command) => `<div class="slash-item"><code>/${escapeHtml(command.name || command)}</code><span>${escapeHtml(command.description || 'CCode 命令')}</span></div>`).join('')}</div></div>` : ''}
+    ${slashCommands.length ? `<div class="inspector-card"><div class="inspector-card-head"><b>可用斜杠命令</b><small>${slashCommands.length} COMMANDS</small></div><div class="slash-list">${slashCommands.slice(0, 10).map((command) => `<div class="slash-item"><code>/${escapeHtml(command.name || command)}</code><span>${escapeHtml(command.description || 'Claude 命令')}</span></div>`).join('')}</div></div>` : ''}
     <div class="inspector-card"><div class="inspector-note">本地引擎直接驱动本机 Claude Code / Codex CLI，仅监听 127.0.0.1。</div></div>`
 }
 
@@ -1570,6 +1607,46 @@ function detailIsOpen(key, defaultValue = false) {
   return state.expandedBlocks.has(key) || defaultValue
 }
 
+function formatMessageTimestamp(value) {
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const time = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+  const datePart = `${date.getMonth() + 1}月${date.getDate()}日`
+  const today = new Date()
+  return date.getFullYear() === today.getFullYear() ? `${datePart} ${time}` : `${date.getFullYear()}年${datePart} ${time}`
+}
+
+function formatElapsed(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  if (ms < 1000) return '不到 1 秒'
+  const seconds = ms / 1000
+  if (seconds < 10) return `${seconds.toFixed(1)} 秒`
+  if (ms < 60000) return `${Math.round(seconds)} 秒`
+  const total = Math.round(seconds)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  if (hours) return `${hours} 小时 ${minutes} 分 ${secs} 秒`
+  return `${minutes} 分 ${secs} 秒`
+}
+
+function assistantTurnTiming(message) {
+  if (!message?.timestamp) return null
+  const end = Date.parse(message.timestamp)
+  if (!Number.isFinite(end)) return null
+  const messages = state.historyAcc.messages
+  const index = messages.findIndex((item) => item.id === message.id)
+  if (index <= 0) return null
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const prev = messages[i]
+    if (prev.role !== 'user' || !prev.timestamp) continue
+    const start = Date.parse(prev.timestamp)
+    if (!Number.isFinite(start) || end < start) return null
+    return { ms: end - start, start, end }
+  }
+  return null
+}
+
 function renderUserMessage(message) {
   const allBlocks = message.blocks || []
   const images = allBlocks.filter((block) => block.kind === 'image' && block.src)
@@ -1596,9 +1673,12 @@ function renderUserMessage(message) {
     return `<pre class="user-command-output">${escapeHtml(tag.text)}</pre>`
   }).join('')
   const bodyHtml = `${imageHtml}${fileHtml}${plain ? renderMarkdown(plain) : ''}${tagHtml}${interrupted ? '<div class="system-row"><span class="system-chip"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>已中断</span></div>' : ''}`
+  const timeText = message.timestamp ? formatMessageTimestamp(message.timestamp) : ''
+  const fullTime = message.timestamp ? new Date(message.timestamp).toLocaleString('zh-CN', { hour12: false }) : ''
+  const timeHtml = timeText ? `<span class="msg-time" title="${escapeHtml(fullTime)}">${escapeHtml(timeText)}</span>` : ''
   return `<div class="msg-row user-row" data-message-id="${escapeHtml(message.id)}">
     <div class="msg-user-card">
-      <div class="msg-user-top"><span class="msg-role">Zeng</span>${copyText ? `<button type="button" class="msg-copy-btn" data-copy-message="${escapeHtml(message.id)}" aria-label="复制消息"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></svg>复制</button>` : ''}</div>
+      <div class="msg-user-top"><span class="msg-role">Zeng</span>${timeHtml}${copyText ? `<button type="button" class="msg-copy-btn" data-copy-message="${escapeHtml(message.id)}" aria-label="复制消息"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></svg>复制</button>` : ''}</div>
       <div class="markdown-body">${bodyHtml}</div>
     </div>
   </div>`
@@ -1648,7 +1728,7 @@ function renderToolBlock(block, messageId, index) {
 function renderAssistantMessage(message, options = {}) {
   const draft = options.draft === true
   const isCodex = state.activeSession?.backend === 'codex'
-  const assistantName = isCodex ? 'Codex' : 'CCode'
+  const assistantName = isCodex ? 'Codex' : 'Claude'
   const htmlBlocks = []
   const blocks = message.blocks || []
   blocks.forEach((block, index) => {
@@ -1672,9 +1752,14 @@ function renderAssistantMessage(message, options = {}) {
   })
   if (!htmlBlocks.length) return ''
   const hasAnswer = blocks.some((block) => (block.kind === 'text' && block.text) || (block.kind === 'image' && block.src))
+  const timing = hasAnswer && !draft ? assistantTurnTiming(message) : null
+  const durationHtml = timing
+    ? `<div class="assistant-foot"><span class="assistant-duration" title="开始 ${escapeHtml(formatMessageTimestamp(timing.start))} · 完成 ${escapeHtml(formatMessageTimestamp(timing.end))}"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M10 6.4V10l2.5 1.6"/></svg>用时 ${escapeHtml(formatElapsed(timing.ms))}</span></div>`
+    : ''
   return `<div class="msg-row assistant-row${hasAnswer ? '' : ' is-activity'}" data-message-id="${escapeHtml(message.id)}" aria-label="${escapeHtml(assistantName)} 回复">
     <div class="assistant-body">
       <div class="assistant-blocks">${htmlBlocks.join('')}</div>
+      ${durationHtml}
     </div>
   </div>`
 }
@@ -1945,7 +2030,7 @@ function renderApprovals() {
         <div class="u455-full"${uiState !== 'ask' ? ' inert' : ''}>
           <div class="u455-hd">
             <span class="u455-tl" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m6.5 8 4 4-4 4M12.5 16.5h5"/></svg></span>
-            <span class="u455-tt"><b>允许 CCode 使用 ${escapeHtml(toolName)}？</b><small>CCode 请求在本机执行此操作</small></span>
+            <span class="u455-tt"><b>允许 Claude 使用 ${escapeHtml(toolName)}？</b><small>Claude 请求在本机执行此操作</small></span>
             <span class="approval-queue-state">${approvals.length > 1 ? `${index + 1} / ${approvals.length}` : '等待裁决'}</span>
           </div>
           <div class="u455-cd"><span aria-hidden="true">$</span><code>${escapeHtml(preview || `${toolName}(${JSON.stringify(approval.input || {})})`)}</code></div>
@@ -2636,7 +2721,7 @@ function handleWsEvent(event, epoch) {
         })
         renderApprovals()
         afterNewContent(true)
-        announce(`CCode 请求审批 ${event.toolName || '工具调用'}`)
+        announce(`Claude 请求审批 ${event.toolName || '工具调用'}`)
       }
       break
     }
@@ -2765,6 +2850,7 @@ function connectSocket(epoch = state.socketEpoch) {
     state.reconnectAttempt = 0
     setBackendAvailability(true)
     const attachFrame = { kind: 'attach' }
+    if (state.activeSession?.mode) attachFrame.mode = state.activeSession.mode
     if (state.lastSeq > 0) attachFrame.fromSeq = state.lastSeq
     else if (state.socketResume) attachFrame.fromSeq = 0
     socket.send(JSON.stringify(attachFrame))
@@ -3406,7 +3492,7 @@ function sendCurrentMessage(textOverride = null) {
     showToast('发送失败', { type: 'error' })
     return false
   }
-  const agentName = session.backend === 'codex' ? 'Codex' : 'CCode'
+  const agentName = session.backend === 'codex' ? 'Codex' : 'Claude'
   els.composerLive.textContent = wasBusy ? '消息已加入发送队列' : `已发送给 ${agentName}`
   announce(wasBusy ? '消息已加入发送队列' : '消息已发送')
   return true
@@ -3659,7 +3745,7 @@ function updateSessionActionButtons(root, session) {
     const action = button.dataset.sessionAction || button.dataset.rowAction
     if (action !== 'rename' && action !== 'archive') return
     button.disabled = onlineClaude
-    button.title = onlineClaude ? 'CCode 会话仍在线，等待 CLI 退出后才能执行此操作' : ''
+    button.title = onlineClaude ? 'Claude 会话仍在线，等待 CLI 退出后才能执行此操作' : ''
   })
 }
 
@@ -3743,7 +3829,7 @@ async function handleSessionMenuAction(action, key = state.activeKey) {
   closeRowMenu()
   const session = key ? getSessionByKey(key) : null
   if ((action === 'rename' || action === 'archive') && isClaudeSessionOnline(session)) {
-    showToast('该 CCode 会话仍在线，等待 CLI 退出后才能重命名或归档', { type: 'error' })
+    showToast('该 Claude 会话仍在线，等待 CLI 退出后才能重命名或归档', { type: 'error' })
     return
   }
   if (action === 'rename') openRename(key)
@@ -3770,8 +3856,8 @@ function renderNewSessionBackend() {
     button.setAttribute('aria-checked', String(selected))
   })
   const title = $('#newSessionTitle')
-  if (title) title.textContent = backend === 'codex' ? '新建 Codex 会话' : '新建 CCode 会话'
-  els.newSessionCreate.textContent = `在此目录新建 ${backend === 'codex' ? 'Codex' : 'CCode'} 会话`
+  if (title) title.textContent = backend === 'codex' ? '新建 Codex 会话' : '新建 Claude 会话'
+  els.newSessionCreate.textContent = `在此目录新建 ${backend === 'codex' ? 'Codex' : 'Claude'} 会话`
 }
 
 function renderDirectoryQuick() {
@@ -3903,6 +3989,7 @@ async function createNewSession() {
       key: response.key,
       slug: response.slug || (isCodex ? 'codex' : ''),
       backend: resolvedBackend,
+      mode: response.mode === 'agent' ? 'agent' : 'desktop',
       sessionId: 'new',
       cwd,
       title: '新会话',
@@ -3954,7 +4041,7 @@ async function createNewSession() {
       updateComposerState()
     }
     setTimeout(() => els.promptInput.focus(), 150)
-    showToast(`新会话已就绪，输入第一条指令后启动 ${isCodex ? 'Codex' : 'CCode'}`)
+    showToast(`新会话已就绪，输入第一条指令后启动 ${isCodex ? 'Codex' : 'Claude'}`)
   } catch (error) {
     showNewSessionError(error.message || '无法在该目录新建会话')
   } finally {
@@ -3978,7 +4065,7 @@ const PALETTE_ICONS = {
 
 function paletteCommands() {
   const commands = [
-    { type: 'action', action: 'new', group: '命令', label: '新建 AI 会话', sub: '选择 CCode 或 Codex 及工作目录', icon: 'plus', color: 'linear-gradient(140deg,#df8a6b,#bd6046)', shortcut: 'Ctrl N', keywords: 'new session create 新建 会话 ccode codex' },
+    { type: 'action', action: 'new', group: '命令', label: '新建 AI 会话', sub: '选择 Claude 或 Codex 及工作目录', icon: 'plus', color: 'linear-gradient(140deg,#df8a6b,#bd6046)', shortcut: 'Ctrl N', keywords: 'new session create 新建 会话 ccode codex' },
     { type: 'action', action: 'theme', group: '命令', label: state.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题', sub: '仅影响桌面端外观', icon: 'moon', plain: true, keywords: 'theme dark light 主题 明暗' },
     { type: 'action', action: 'inspector', group: '命令', label: '切换会话详情面板', sub: '上下文占用、工具轨迹与会话信息', icon: 'panel', plain: true, keywords: 'inspector panel 详情 工具' },
     { type: 'action', action: 'sidebar', group: '命令', label: '展开或收起历史侧栏', sub: '在完整列表与图标栏之间切换', icon: 'side', plain: true, shortcut: 'Ctrl B', keywords: 'sidebar history 历史 侧栏' },
@@ -4516,7 +4603,8 @@ function bindEvents() {
     }
   })
   els.sendBtn.addEventListener('click', () => {
-    if (isBusy()) interruptCurrent()
+    const hasInput = Boolean(els.promptInput.value.trim() || state.attachments.length)
+    if (isBusy() && !hasInput) interruptCurrent()
     else sendCurrentMessage()
   })
   els.attachBtn.addEventListener('click', () => els.imageInput.click())
@@ -4865,7 +4953,65 @@ async function retryBackend() {
   }
 }
 
+function setupPaneResizers() {
+  const root = document.documentElement
+  const savedSidebar = Number(localStorage.getItem('agent-desktop.sidebarWidth'))
+  if (Number.isFinite(savedSidebar) && savedSidebar >= 200) {
+    root.style.setProperty('--sidebar-w', `${Math.min(440, savedSidebar)}px`)
+  }
+  const savedInspector = Number(localStorage.getItem('agent-desktop.inspectorWidth'))
+  if (Number.isFinite(savedInspector) && savedInspector >= 260) {
+    root.style.setProperty('--inspector-w', `${Math.min(560, savedInspector)}px`)
+  }
+  const bind = (handle, kind) => {
+    if (!handle) return
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return
+      if (kind === 'sidebar' && mobileSidebarQuery.matches) return
+      if (kind === 'inspector' && !desktopInspectorQuery.matches) return
+      const target = kind === 'sidebar' ? els.sidebar : els.inspectorWrap
+      const startX = event.clientX
+      const startWidth = target.getBoundingClientRect().width
+      if (!startWidth) return
+      event.preventDefault()
+      handle.setPointerCapture?.(event.pointerId)
+      document.body.classList.add('is-resizing-pane')
+      handle.classList.add('is-dragging')
+      const onMove = (moveEvent) => {
+        const delta = moveEvent.clientX - startX
+        if (kind === 'sidebar') {
+          const next = Math.max(200, Math.min(440, Math.round(startWidth + delta)))
+          root.style.setProperty('--sidebar-w', `${next}px`)
+        } else {
+          const next = Math.max(260, Math.min(560, Math.round(startWidth - delta)))
+          root.style.setProperty('--inspector-w', `${next}px`)
+        }
+      }
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onUp)
+        document.body.classList.remove('is-resizing-pane')
+        handle.classList.remove('is-dragging')
+        if (kind === 'sidebar') {
+          localStorage.setItem('agent-desktop.sidebarWidth', String(Math.round(els.sidebar.getBoundingClientRect().width)))
+          requestAnimationFrame(updateSessionHighlight)
+        } else {
+          localStorage.setItem('agent-desktop.inspectorWidth', String(Math.round(els.inspectorWrap.getBoundingClientRect().width)))
+        }
+      }
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onUp)
+    })
+  }
+  bind($('#sidebarResizer'), 'sidebar')
+  bind($('#inspectorResizer'), 'inspector')
+}
+
 async function init() {
+  setupNativeShell()
+  setupPaneResizers()
   setTheme(initialTheme, false)
   bindEvents()
   syncSidebarRailClass()

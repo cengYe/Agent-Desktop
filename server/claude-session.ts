@@ -17,7 +17,7 @@ import {
   contextWindowOf,
   rememberSessionModel,
 } from './claude-transcript'
-import type { ApprovalDecision, CliMessage, ImageAttachment } from './types'
+import type { ApprovalDecision, CliMessage, ConnectionMode, ImageAttachment } from './types'
 
 export type SessionRunState = 'idle' | 'running' | 'requires_action'
 
@@ -40,6 +40,7 @@ export interface ClaudeSpawnOpts {
   model?: string
   effort?: string
   sessionName?: string
+  mode?: ConnectionMode
 }
 
 export interface ClaudeCallbacks {
@@ -68,6 +69,46 @@ export function isInternalUserMessage(m: Record<string, unknown>): boolean {
 let reqCounter = 0
 function nextRequestId(): string {
   return `ccr-${Date.now().toString(36)}-${++reqCounter}`
+}
+
+/**
+ * 参考 Claude Desktop 启动 bundled claude-code 时的 CLAUDE_LAUNCHER_CONTRACT：
+ * desktop 模式使用 --await-initialize / --replay-user-messages / --setting-sources /
+ * --thinking-display 与预分配 --session-id；agent 模式保持原有参数不变。
+ */
+export function buildClaudeArgs(opts: ClaudeSpawnOpts, assignedSessionId?: string): string[] {
+  const desktop = opts.mode === 'desktop'
+  const args = [
+    '--print',
+    '--verbose',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    '--include-partial-messages',
+    '--allow-dangerously-skip-permissions',
+  ]
+  if (desktop) {
+    args.push(
+      '--permission-prompt-tool=stdio',
+      '--replay-user-messages',
+      '--thinking-display', 'summarized',
+      '--setting-sources', 'user,project,local',
+      '--await-initialize',
+    )
+  } else {
+    args.push('--permission-prompt-tool', 'stdio')
+  }
+  if (opts.forkFromSessionId) {
+    args.push('--fork-session', '--resume', opts.forkFromSessionId)
+  } else if (opts.resumeSessionId) {
+    args.push('--resume', opts.resumeSessionId)
+  } else if (desktop && assignedSessionId) {
+    args.push('--session-id', assignedSessionId)
+  }
+  if (opts.model) args.push('--model', opts.model)
+  if (opts.effort) args.push('--effort', opts.effort)
+  if (opts.sessionName) args.push('-n', opts.sessionName)
+  if (opts.permissionMode) args.push('--permission-mode', opts.permissionMode)
+  return args
 }
 
 function userMessage(
@@ -109,6 +150,8 @@ export class ClaudeSession {
   private cb: ClaudeCallbacks
   private clientCount = 0
   private exitEmitted = false
+  private disposing = false
+  private desktopMode: boolean
   private allowedTools: Set<string> | undefined
   private usageAcc = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
   private lastCallUsage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number } | undefined
@@ -121,6 +164,7 @@ export class ClaudeSession {
     this.key = key
     this.opts = opts
     this.cb = cb
+    this.desktopMode = opts.mode === 'desktop'
   }
 
   get busy(): boolean {
@@ -193,24 +237,12 @@ export class ClaudeSession {
     }
     if (!existsSync(this.opts.cwd)) throw new Error(`项目目录不存在: ${this.opts.cwd}`)
     const cmd = resolveClaudeCommand()
-    const args = [
-      '--print',
-      '--verbose',
-      '--input-format', 'stream-json',
-      '--output-format', 'stream-json',
-      '--include-partial-messages',
-      '--allow-dangerously-skip-permissions',
-      '--permission-prompt-tool', 'stdio',
-    ]
-    if (this.opts.forkFromSessionId) {
-      args.push('--fork-session', '--resume', this.opts.forkFromSessionId)
-    } else if (this.opts.resumeSessionId) {
-      args.push('--resume', this.opts.resumeSessionId)
-    }
-    if (this.opts.model) args.push('--model', this.opts.model)
-    if (this.opts.effort) args.push('--effort', this.opts.effort)
-    if (this.opts.sessionName) args.push('-n', this.opts.sessionName)
-    if (this.opts.permissionMode) args.push('--permission-mode', this.opts.permissionMode)
+    const assignedSessionId =
+      this.desktopMode && !this.opts.resumeSessionId && !this.opts.forkFromSessionId
+        ? crypto.randomUUID()
+        : undefined
+    const args = buildClaudeArgs(this.opts, assignedSessionId)
+    if (assignedSessionId) this.sessionId = assignedSessionId
 
     log(`[session ${this.key}] spawn: ${cmd} ${args.join(' ')}`)
     try {
@@ -233,12 +265,20 @@ export class ClaudeSession {
     log(`[session ${this.key}] spawned pid=${proc.pid}`)
     this.exited = false
     this.exitEmitted = false
+    this.disposing = false
     this.sawStateEvents = false
     this.runState = 'idle'
     this.fallbackBusy = false
     this.activeTasks.clear()
     this.toolUseParents.clear()
-    void this.sendControlAndWait('initialize', { promptSuggestions: true }, 10_000)
+    const initTimeout = this.desktopMode ? 15_000 : 10_000
+    const initOnce = () => this.sendControlAndWait('initialize', { promptSuggestions: true }, initTimeout)
+    void initOnce()
+      .catch((err) => {
+        if (!this.desktopMode || this.exited || !this.proc) throw err
+        warn(`[session ${this.key}] desktop initialize 首次失败，重试一次:`, errorMessage(err))
+        return initOnce()
+      })
       .then((resp) => {
         const commands = (resp as { commands?: Array<{ name?: string; description?: string }> } | undefined)?.commands
         if (Array.isArray(commands)) {
@@ -248,7 +288,9 @@ export class ClaudeSession {
           this.cb.onStatusChange?.()
         }
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (this.desktopMode && !this.exited) warn(`[session ${this.key}] desktop initialize 失败:`, errorMessage(err))
+      })
     void pumpLines(
       proc.stdout as ReadableStream<Uint8Array>,
       (line) => this.handleLine(line),
@@ -328,6 +370,7 @@ export class ClaudeSession {
   }
 
   dispose(): void {
+    this.disposing = true
     this.discardAllowTools()
     const pid = this.proc?.pid
     try {
@@ -358,6 +401,16 @@ export class ClaudeSession {
       pending.reject(new Error('Claude 进程已退出'))
     }
     this.pendingControlRequests.clear()
+    if (this.desktopMode && !this.disposing && code !== 0) {
+      const resumable = this.sessionId
+      this.cb.onMessage({
+        type: 'system',
+        subtype: 'status',
+        text: resumable
+          ? `⚠ Claude 进程意外退出（code=${code}），下一条消息会自动通过 --resume 恢复`
+          : `⚠ Claude 进程意外退出（code=${code}）`,
+      })
+    }
     this.cb.onExit(code)
   }
 

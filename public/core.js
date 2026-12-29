@@ -136,7 +136,7 @@ export function statusDescription(session, live = {}, wsConnected = false) {
   if (status.key === 'waiting') return { key: 'waiting', label: '等待审批' }
   if (status.key === 'busy') return { key: 'busy', label: live.tailing ? '外部会话工作中' : '工作中' }
   if (session.backend === 'claude') {
-    if (live.spawned) return { key: 'idle', label: 'CCode 空闲' }
+    if (live.spawned) return { key: 'idle', label: 'Claude 空闲' }
     if (session.live) return { key: 'idle', label: '外部会话跟踪中' }
     return { key: 'offline', label: '配置就绪后启动' }
   }
@@ -321,7 +321,7 @@ export function approvalPreview(approval) {
 }
 
 // ---------------------------------------------------------------------------
-// Markdown renderer (safe, dependency-free, tuned for CCode responses)
+// Markdown renderer (safe, dependency-free, tuned for Claude responses)
 // ---------------------------------------------------------------------------
 
 const markdownCache = new Map()

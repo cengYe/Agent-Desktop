@@ -3,7 +3,7 @@
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { RpcClient, RpcError, spawnCodexAppServer } from './codex-rpc'
+import { connectCodexAppServer, RpcError, type RpcChannel } from './codex-rpc'
 import { readHistoryForThread, threadMeta } from './codex-history'
 import { listThreadsFromDisk } from './codex-discovery'
 import {
@@ -15,7 +15,7 @@ import {
 } from './codex-translate'
 import { saveUpload } from './uploads'
 import { errorMessage, log, warn } from './util'
-import type { ApprovalDecision, CliMessage, HistoryMessage } from './types'
+import type { ApprovalDecision, CliMessage, ConnectionMode, HistoryMessage } from './types'
 
 type Params = Record<string, unknown>
 
@@ -42,9 +42,24 @@ export interface CodexSpawnOpts {
   model?: string
   permissionMode?: string
   effort?: string
+  mode?: ConnectionMode
 }
 
-export function mapPermissionMode(mode?: string): { approvalPolicy?: string; sandbox?: string } {
+/**
+ * 对齐官方 Codex 客户端默认（Auto）策略：workspace-write 沙箱内自动执行，
+ * 不为沙箱升级反复弹审批；只对额外权限申请与 MCP 征询询问用户。
+ */
+const CODEX_AUTO_APPROVAL = {
+  granular: {
+    sandbox_approval: false,
+    rules: false,
+    skill_approval: false,
+    request_permissions: true,
+    mcp_elicitations: true,
+  },
+}
+
+export function mapPermissionMode(mode?: string): { approvalPolicy?: unknown; sandbox?: string } {
   switch (mode) {
     case 'readOnly':
     case 'plan':
@@ -59,7 +74,7 @@ export function mapPermissionMode(mode?: string): { approvalPolicy?: string; san
     case 'workspace':
     case 'default':
     default:
-      return { approvalPolicy: 'on-request', sandbox: 'workspace-write' }
+      return { approvalPolicy: CODEX_AUTO_APPROVAL, sandbox: 'workspace-write' }
   }
 }
 
@@ -109,7 +124,8 @@ export class CodexSession {
   private runState: 'idle' | 'running' | 'requires_action' = 'idle'
   private clientCount = 0
   private currentTurnId: string | undefined
-  private approvals = new Map<string, { rpcId: number | string; input?: unknown }>()
+  private approvals = new Map<string, { rpcId: number | string; input?: unknown; channel?: RpcChannel }>()
+  readonly mode: ConnectionMode
   private translator: ThreadTranslator | undefined
   private lastUsage: Record<string, number> | undefined
   private totalUsage: Record<string, number> | undefined
@@ -131,6 +147,15 @@ export class CodexSession {
     this.key = key
     this.threadId = opts.resumeThreadId
     this.cb = cb
+    this.mode = opts.mode === 'desktop' ? 'desktop' : 'agent'
+  }
+
+  get connectionMode(): ConnectionMode {
+    return this.mode
+  }
+
+  private rpcRequest(method: string, params?: unknown, timeoutMs?: number): Promise<unknown> {
+    return this.rpcRequest(method, params, timeoutMs, this.mode)
   }
 
   rebind(cb: CodexCallbacks): void {
@@ -202,7 +227,7 @@ export class CodexSession {
 
   private async doStart(): Promise<void> {
     if (this.threadId && this.translator) return
-    const rpc = await this.runtime.ensureRpc()
+    const rpc = await this.runtime.ensureRpc(this.mode)
     const perm = mapPermissionMode(this.opts.permissionMode)
     try {
       if (this.threadId) {
@@ -356,7 +381,7 @@ export class CodexSession {
     }
   }
 
-  handleServerRequest(id: number | string, method: string, params: Params): void {
+  handleServerRequest(id: number | string, method: string, params: Params, channel?: RpcChannel): void {
     const requestId = `cx-${id}`
     let toolName = 'Bash'
     let input: unknown = params
@@ -378,10 +403,11 @@ export class CodexSession {
         input = { reason: params.reason, permissions: params.permissions }
         break
       default:
-        this.runtime.respondSafe(id, { decision: 'decline' })
+        warn(`[codex] 未处理的 server request: ${method}`)
+        this.respondVia(channel, id, { decision: 'decline' })
         return
     }
-    this.approvals.set(requestId, { rpcId: id, input })
+    this.approvals.set(requestId, { rpcId: id, input, channel })
     this.setRunState('requires_action')
     this.cb.onApprovalRequest({ requestId, toolName, input, toolUseId: String(params.itemId ?? '') })
   }
@@ -412,7 +438,6 @@ export class CodexSession {
       .rpcRequest('turn/start', {
         threadId: this.threadId,
         input,
-        approvalsReviewer: 'user',
         ...this.turnOverrides,
       })
       .catch((e) => this.emitError(`发送失败: ${errorMessage(e)}`))
@@ -423,27 +448,23 @@ export class CodexSession {
     switch (subtype) {
       case 'interrupt': {
         if (this.threadId && this.currentTurnId) {
-          void this.runtime.rpcRequest('turn/interrupt', { threadId: this.threadId, turnId: this.currentTurnId }).catch(() => {})
+          void this.rpcRequest('turn/interrupt', { threadId: this.threadId, turnId: this.currentTurnId }).catch(() => {})
         }
         break
       }
       case 'set_model': {
-        if (extra.model) {
-          this.turnOverrides.model = String(extra.model)
-          void this.settingsUpdate({ model: String(extra.model) })
-        }
+        if (extra.model) this.turnOverrides.model = String(extra.model)
         break
       }
       case 'set_permission_mode': {
         const perm = mapPermissionMode(extra.mode as string | undefined)
         this.turnOverrides.approvalPolicy = perm.approvalPolicy
         this.turnOverrides.sandboxPolicy = perm.sandbox ? sandboxPolicyOf(perm.sandbox) : undefined
-        void this.settingsUpdate({ approvalPolicy: perm.approvalPolicy, sandboxPolicy: this.turnOverrides.sandboxPolicy })
         break
       }
       case 'compact': {
         if (this.threadId) {
-          void this.runtime.rpcRequest('thread/compact/start', { threadId: this.threadId }).catch((e) => {
+          void this.rpcRequest('thread/compact/start', { threadId: this.threadId }).catch((e) => {
             this.emitError(`压缩失败: ${errorMessage(e)}`)
           })
         }
@@ -453,7 +474,7 @@ export class CodexSession {
         const name = String(extra.name ?? '').trim()
         if (!this.threadId || !name) break
         this.lastSelfRename = { name, at: Date.now() }
-        void this.runtime.rpcRequest('thread/name/set', { threadId: this.threadId, name }).catch((e) => {
+        void this.rpcRequest('thread/name/set', { threadId: this.threadId, name }).catch((e) => {
           if (this.lastSelfRename?.name === name) this.lastSelfRename = undefined
           this.emitError(`重命名失败: ${errorMessage(e)}`)
         })
@@ -465,11 +486,18 @@ export class CodexSession {
     return reqId
   }
 
+  private respondVia(channel: RpcChannel | undefined, id: number | string, result: unknown): void {
+    try {
+      if (channel) channel.respond(id, result)
+      else this.runtime.respondSafe(id, result)
+    } catch {}
+  }
+
   sendApproval(requestId: string, decision: ApprovalDecision): void {
     const pending = this.approvals.get(requestId)
     this.approvals.delete(requestId)
     if (!pending) return
-    this.runtime.respondSafe(pending.rpcId, { decision: mapApprovalDecision(decision) })
+    this.respondVia(pending.channel, pending.rpcId, { decision: mapApprovalDecision(decision) })
     if (this.approvals.size === 0 && this.runState === 'requires_action') {
       this.setRunState(this.currentTurnId ? 'running' : 'idle')
     }
@@ -477,9 +505,7 @@ export class CodexSession {
 
   write(msg: { type: string; variables?: Record<string, string> }): void {
     if (msg.type === 'update_environment_variables' && msg.variables?.CLAUDE_CODE_EFFORT_LEVEL) {
-      const effort = msg.variables.CLAUDE_CODE_EFFORT_LEVEL
-      this.turnOverrides.effort = effort
-      void this.settingsUpdate({ reasoningEffort: effort })
+      this.turnOverrides.effort = msg.variables.CLAUDE_CODE_EFFORT_LEVEL
     }
   }
 
@@ -496,7 +522,7 @@ export class CodexSession {
     this.resetOutputBufs()
     this.exited = true
     if (this.threadId) {
-      void this.runtime.rpcRequest('thread/unsubscribe', { threadId: this.threadId }).catch(() => {})
+      void this.rpcRequest('thread/unsubscribe', { threadId: this.threadId }).catch(() => {})
       this.runtime.unregisterThread(this.threadId, this)
     }
     this.cb.onExit(-1)
@@ -565,18 +591,11 @@ export class CodexSession {
     this.cb.onStatusChange?.()
   }
 
-  private async settingsUpdate(patch: Params): Promise<void> {
-    if (!this.threadId) return
-    const cleaned = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined))
-    try {
-      await this.runtime.rpcRequest('thread/settings/update', { threadId: this.threadId, ...cleaned })
-    } catch {}
-  }
 }
 
 export class CodexRuntime {
-  private rpc: RpcClient | undefined
-  private starting: Promise<RpcClient> | undefined
+  private rpcByMode = new Map<ConnectionMode, RpcChannel>()
+  private startingByMode = new Map<ConnectionMode, Promise<RpcChannel>>()
   private sessions = new Map<string, CodexSession>()
   private byThread = new Map<string, CodexSession>()
   private threadMetaCache = new Map<string, { historyMode?: string; cwd?: string }>()
@@ -587,19 +606,28 @@ export class CodexRuntime {
     return this.reportedHome ?? process.env.CODEX_HOME ?? join(homedir(), '.codex')
   }
 
-  async ensureRpc(): Promise<RpcClient> {
-    if (this.rpc && !this.rpc.exited) return this.rpc
-    if (this.starting) return this.starting
-    this.starting = (async () => {
-      const rpc = spawnCodexAppServer()
+  peekRpc(mode: ConnectionMode = 'agent'): RpcChannel | undefined {
+    const rpc = this.rpcByMode.get(mode)
+    return rpc && !rpc.exited ? rpc : undefined
+  }
+
+  async ensureRpc(mode: ConnectionMode = 'agent'): Promise<RpcChannel> {
+    const existing = this.rpcByMode.get(mode)
+    if (existing && !existing.exited) return existing
+    const starting = this.startingByMode.get(mode)
+    if (starting) return starting
+    const task = (async () => {
+      const rpc = await connectCodexAppServer(mode)
       rpc.onNotification = (n) => this.demux(n.method, n.params as Params)
-      rpc.onServerRequest = (r) => this.demuxRequest(r.id, r.method, r.params as Params)
+      rpc.onServerRequest = (r, channel) => this.demuxRequest(r.id, r.method, r.params as Params, channel)
       rpc.onExit = (code) => {
-        if (this.plannedShutdown) log(`[codex] app-server 计划内退出 code=${code}`)
-        else warn(`[codex] app-server 退出 code=${code}`)
-        this.plannedShutdown = false
-        this.rpc = undefined
-        for (const s of this.sessions.values()) s.handleProcessExit()
+        if (this.rpcByMode.get(mode) === rpc) this.rpcByMode.delete(mode)
+        if (this.plannedShutdown) log(`[codex] app-server(${mode}) 计划内退出 code=${code}`)
+        else warn(`[codex] app-server(${mode}) 退出 code=${code}`)
+        if (mode === 'agent') this.plannedShutdown = false
+        for (const s of this.sessions.values()) {
+          if (s.connectionMode === mode) s.handleProcessExit()
+        }
       }
       const initRes = (await rpc.request(
         'initialize',
@@ -611,29 +639,35 @@ export class CodexRuntime {
       )) as { codexHome?: string }
       rpc.notify('initialized', {})
       if (typeof initRes?.codexHome === 'string') this.reportedHome = initRes.codexHome
-      this.rpc = rpc
-      log('[codex] app-server 已启动并完成握手')
+      this.rpcByMode.set(mode, rpc)
+      log(`[codex] app-server(${mode}) 已就绪并完成握手`)
       return rpc
     })()
+    this.startingByMode.set(mode, task)
     try {
-      return await this.starting
+      return await task
     } finally {
-      this.starting = undefined
+      this.startingByMode.delete(mode)
     }
   }
 
-  async rpcRequest(method: string, params?: unknown, timeoutMs?: number): Promise<unknown> {
-    const rpc = await this.ensureRpc()
+  async rpcRequest(method: string, params?: unknown, timeoutMs?: number, mode: ConnectionMode = 'agent'): Promise<unknown> {
+    const rpc = await this.ensureRpc(mode)
     return rpc.request(method, params, { timeoutMs })
   }
 
-  peekRpc(): RpcClient | undefined {
-    return this.rpc && !this.rpc.exited ? this.rpc : undefined
-  }
-
-  respondSafe(id: number | string, result: unknown): void {
+  respondSafe(id: number | string, result: unknown, channel?: RpcChannel): void {
     try {
-      this.rpc?.respond(id, result)
+      if (channel) {
+        channel.respond(id, result)
+        return
+      }
+      for (const rpc of this.rpcByMode.values()) {
+        try {
+          rpc.respond(id, result)
+          return
+        } catch {}
+      }
     } catch {}
   }
 
@@ -653,11 +687,11 @@ export class CodexRuntime {
     }
   }
 
-  private demuxRequest(id: number | string, method: string, params: Params): void {
+  private demuxRequest(id: number | string, method: string, params: Params, channel?: RpcChannel): void {
     const threadId = typeof params.threadId === 'string' ? params.threadId : undefined
     const session = threadId ? this.byThread.get(threadId) : undefined
-    if (session) session.handleServerRequest(id, method, params)
-    else this.respondSafe(id, { decision: 'decline' })
+    if (session) session.handleServerRequest(id, method, params, channel)
+    else this.respondSafe(id, { decision: 'decline' }, channel)
   }
 
   ensure(key: string, opts: CodexSpawnOpts, cb: CodexCallbacks): CodexSession {
@@ -697,16 +731,16 @@ export class CodexRuntime {
     this.sessions.clear()
     try {
       this.plannedShutdown = true
-      this.rpc?.kill()
+      for (const rpc of this.rpcByMode.values()) rpc.kill()
     } catch {}
-    this.rpc = undefined
+    this.rpcByMode.clear()
   }
 
   private historyCtx() {
     return { cache: this.threadMetaCache, home: this.home }
   }
 
-  private async paginate(method: string, baseParams: Params, limitPages = 3, client?: RpcClient): Promise<Params[]> {
+  private async paginate(method: string, baseParams: Params, limitPages = 3, client?: RpcChannel): Promise<Params[]> {
     const out: Params[] = []
     let cursor: string | null = null
     for (let page = 0; page < limitPages; page++) {
@@ -738,7 +772,7 @@ export class CodexRuntime {
   }
 
   async listThreadsIfLive(archived = false): Promise<Params[] | undefined> {
-    const rpc = this.peekRpc()
+    const rpc = this.peekRpc('desktop') ?? this.peekRpc('agent')
     if (!rpc) return undefined
     return this.paginate(
       'thread/list',

@@ -95,6 +95,17 @@ describe('embedded local engine', () => {
     const claude = await claudeResponse.json()
     expect(claude.key).toBe(`n|${encodeURIComponent(ROOT)}`)
     expect(claude.backend).toBe('claude')
+    expect(claude.mode).toBe('desktop')
+
+    const desktopResponse = await fetch(`${BASE}/api/sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cwd: ROOT, backend: 'claude', mode: 'desktop' }),
+    })
+    expect(desktopResponse.status).toBe(200)
+    const desktop = await desktopResponse.json()
+    expect(desktop.key).toBe(`n|${encodeURIComponent(ROOT)}`)
+    expect(desktop.mode).toBe('desktop')
 
     const codexResponse = await fetch(`${BASE}/api/sessions`, {
       method: 'POST',
@@ -105,6 +116,7 @@ describe('embedded local engine', () => {
     const codex = await codexResponse.json()
     expect(codex.key).toBe(`xn|${encodeURIComponent(ROOT)}`)
     expect(codex.backend).toBe('codex')
+    expect(codex.mode).toBe('desktop')
 
     const bad = await fetch(`${BASE}/api/sessions`, {
       method: 'POST',
@@ -118,7 +130,7 @@ describe('embedded local engine', () => {
     const response = await fetch(`${BASE}/`)
     const html = await response.text()
     expect(response.status).toBe(200)
-    expect(html).toContain('Agent-Desktop')
+    expect(html).toContain('Agent Desktop')
     expect(html).not.toContain('Anyplane')
     expect(response.headers.get('content-security-policy')).toContain("object-src 'none'")
     expect(response.headers.get('cache-control')).toBe('no-cache')
@@ -130,7 +142,7 @@ describe('embedded local engine', () => {
     const traversal = await fetch(`${BASE}/%2e%2e/server.ts`)
     const traversalBody = await traversal.text()
     expect(traversalBody).not.toContain('Bun.serve')
-    expect(traversalBody).toContain('Agent-Desktop')
+    expect(traversalBody).toContain('Agent Desktop')
   })
 
   test('opens a WebSocket session and pushes initial status', async () => {
