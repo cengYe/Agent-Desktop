@@ -72,7 +72,7 @@ agent-desktop doctor
 1. `启动 Agent-Desktop.bat`
    - 在 Agent-Desktop 目录里：用 Bun 在后台启动服务（写入 `.desk-server.pid`），并打开原生桌面窗口 `desktop\AgentDesktop.exe`（需要系统已有 WebView2 Runtime，Win11 自带；也可设 `AGENT_DESKTOP_EDGE=1` 回退到 Edge 独立窗口）；如果 7481 已在运行则只打开窗口。启动窗口就绪后会自动关闭，无需保留终端；服务端以无窗口方式在后台启动，不会额外弹出终端窗口。启动器会定位真正的 `bun.exe`（兼容 `npm install -g bun`，不会把 `bun.ps1` shim 当作程序打开），启动失败时查看目录下的 `.agent-desktop-server.err.log`。
    - 在其他任意位置（或只做了 `npm install -g` 的电脑）：自动调用全局 `agent-desktop` 命令。
-2. `停止 Agent-Desktop.bat`：结束 7481 端口上的 Agent-Desktop 服务并清理同目录 `.desk-server.pid`（不会影响其他程序）。
+2. `停止 Agent-Desktop.bat`：结束 7481 端口上的 Agent-Desktop 服务、清理同目录 `.desk-server.pid` 并关闭桌面窗口（不会影响其他程序），执行完成后终端窗口会自动关闭。
 
 ### 从源码运行
 
