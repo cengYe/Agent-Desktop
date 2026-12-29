@@ -64,8 +64,23 @@ if (-not (Test-AgentDesktop)) {
   $errLog = Join-Path $root '.agent-desktop-server.err.log'
   try { Remove-Item -LiteralPath $logFile -Force -ErrorAction SilentlyContinue } catch {}
   try { Remove-Item -LiteralPath $errLog -Force -ErrorAction SilentlyContinue } catch {}
-  $server = Start-Process -FilePath $bun -ArgumentList @('run', 'server.ts') -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $logFile -RedirectStandardError $errLog -PassThru
-  Set-Content -LiteralPath $pidFile -Value $server.Id -Encoding ascii
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = if ($env:ComSpec) { $env:ComSpec } else { Join-Path $env:SystemRoot 'System32\cmd.exe' }
+  $psi.Arguments = '/d /s /c ""' + $bun + '" run server.ts > "' + $logFile + '" 2> "' + $errLog + '""'
+  $psi.WorkingDirectory = $root
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+  $launcher = [System.Diagnostics.Process]::Start($psi)
+  $serverPid = $launcher.Id
+  for ($j = 0; $j -lt 20; $j++) {
+    Start-Sleep -Milliseconds 100
+    try {
+      $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($launcher.Id)" -ErrorAction Stop | Where-Object { $_.Name -match '^bun' } | Select-Object -First 1
+      if ($child) { $serverPid = [int]$child.ProcessId; break }
+    } catch {}
+  }
+  Set-Content -LiteralPath $pidFile -Value $serverPid -Encoding ascii
 
   $ready = $false
   for ($i = 0; $i -lt 60; $i++) {
