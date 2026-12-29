@@ -46,7 +46,7 @@ import { claudeProcesses, type ClaudeSession, type ClaudeSpawnOpts } from './cla
 import { codexRuntime, type CodexSession } from './codex'
 import { readHistoryForThread } from './codex-history'
 import { listThreadsFromDisk } from './codex-discovery'
-import { FsBrowseError, listDirectories, readGitInfo } from './fsbrowse'
+import { FsBrowseError, listDirectories, pickDirectory, readGitInfo } from './fsbrowse'
 import { getSessionMode, normalizeMode } from './session-modes'
 
 export interface WSData {
@@ -704,7 +704,18 @@ export function wsOpen(ws: ServerWebSocket<WSData>): void {
     } catch {}
   }, 30_000)
   ws.data.keepalive.unref?.()
-  const resolved = resolveTombstone(ws.data.key)
+  const initialKey = ws.data.key
+  let resolved = resolveTombstone(initialKey)
+  if (resolved !== initialKey) {
+    const live = hubs.has(resolved)
+      || (backendOf(resolved) === 'codex'
+        ? Boolean(codexRuntime.get(resolved) && !codexRuntime.get(resolved)!.exited)
+        : Boolean(claudeProcesses.get(resolved) && !claudeProcesses.get(resolved)!.exited))
+    if (!live) {
+      tombstones.delete(initialKey)
+      resolved = initialKey
+    }
+  }
   if (resolved !== ws.data.key) {
     ws.data.key = resolved
     sendTo(ws, { kind: 'moved', targetKey: resolved, reason: 'tombstone' })
@@ -1292,7 +1303,9 @@ export async function handleApi(req: Request, url: URL): Promise<Response | unde
     if (!body.cwd) return json({ error: '缺少 cwd' }, { status: 400 })
     const cwd = resolve(body.cwd)
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return json({ error: `目录不存在: ${cwd}` }, { status: 400 })
-    return json(createSessionKey(cwd, body.backend === 'codex' ? 'codex' : 'claude', body.mode))
+    const created = createSessionKey(cwd, body.backend === 'codex' ? 'codex' : 'claude', body.mode)
+    tombstones.delete(created.key)
+    return json(created)
   }
 
   if (pathname === '/api/sessions/rename' && req.method === 'POST') {
@@ -1430,6 +1443,18 @@ export async function handleApi(req: Request, url: URL): Promise<Response | unde
     const target = url.searchParams.get('path') ?? ''
     try {
       return json(listDirectories(target))
+    } catch (e) {
+      if (e instanceof FsBrowseError) return json({ error: e.message }, { status: e.status })
+      return json({ error: errorMessage(e) }, { status: 500 })
+    }
+  }
+
+  if (pathname === '/api/fs/pick-directory' && req.method === 'POST') {
+    try {
+      const body = (await req.json().catch(() => ({}))) as { initial?: unknown }
+      const initial = typeof body?.initial === 'string' ? body.initial : ''
+      const picked = await pickDirectory(initial)
+      return json({ canceled: picked == null, path: picked })
     } catch (e) {
       if (e instanceof FsBrowseError) return json({ error: e.message }, { status: e.status })
       return json({ error: errorMessage(e) }, { status: 500 })

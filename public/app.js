@@ -1753,9 +1753,25 @@ function renderAssistantMessage(message, options = {}) {
   if (!htmlBlocks.length) return ''
   const hasAnswer = blocks.some((block) => (block.kind === 'text' && block.text) || (block.kind === 'image' && block.src))
   const timing = hasAnswer && !draft ? assistantTurnTiming(message) : null
-  const durationHtml = timing
-    ? `<div class="assistant-foot"><span class="assistant-duration" title="开始 ${escapeHtml(formatMessageTimestamp(timing.start))} · 完成 ${escapeHtml(formatMessageTimestamp(timing.end))}"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M10 6.4V10l2.5 1.6"/></svg>用时 ${escapeHtml(formatElapsed(timing.ms))}</span></div>`
-    : ''
+  const answerText = blocks.filter((block) => block.kind === 'text' && block.text).map((block) => block.text).join('\n\n').trim()
+  const outputTime = message.timestamp ? formatMessageTimestamp(message.timestamp) : ''
+  const footParts = []
+  const pushFoot = (html) => {
+    if (footParts.length) footParts.push('<span class="assistant-foot-sep" aria-hidden="true">·</span>')
+    footParts.push(html)
+  }
+  if (timing) {
+    pushFoot(`<span class="assistant-duration" title="开始 ${escapeHtml(formatMessageTimestamp(timing.start))} · 完成 ${escapeHtml(formatMessageTimestamp(timing.end))}"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M10 6.4V10l2.5 1.6"/></svg>用时 ${escapeHtml(formatElapsed(timing.ms))}</span>`)
+  }
+  const turnTokens = hasAnswer && !draft ? assistantTurnTokens(message) : 0
+  if (turnTokens > 0) {
+    pushFoot(`<span class="assistant-tokens" title="本轮生成 token">${escapeHtml(formatTokenTotal(turnTokens))}</span>`)
+  }
+  if (outputTime) pushFoot(`<span class="assistant-time" title="输出完成时间">${escapeHtml(outputTime)}</span>`)
+  if (answerText) {
+    footParts.push(`<button type="button" class="msg-copy-btn assistant-copy" data-copy-message="${escapeHtml(message.id)}" aria-label="复制回答"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></svg>复制</button>`)
+  }
+  const durationHtml = hasAnswer && !draft && footParts.length ? `<div class="assistant-foot">${footParts.join('')}</div>` : ''
   return `<div class="msg-row assistant-row${hasAnswer ? '' : ' is-activity'}" data-message-id="${escapeHtml(message.id)}" aria-label="${escapeHtml(assistantName)} 回复">
     <div class="assistant-body">
       <div class="assistant-blocks">${htmlBlocks.join('')}</div>
@@ -1825,11 +1841,118 @@ function activitySummary(messages) {
   return { meta: parts.join(' · '), running }
 }
 
+function activityTiming(messages, running) {
+  const first = messages[0]
+  if (!first?.timestamp) return null
+  const firstTs = Date.parse(first.timestamp)
+  if (!Number.isFinite(firstTs)) return null
+  let start = firstTs
+  const list = state.historyAcc.messages
+  const index = list.findIndex((message) => message.id === first.id)
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const prev = list[i]
+    if (prev.role !== 'user' || !prev.timestamp) continue
+    const ts = Date.parse(prev.timestamp)
+    if (Number.isFinite(ts) && ts <= firstTs) start = ts
+    break
+  }
+  let lastTs = 0
+  for (const message of messages) {
+    const ts = Date.parse(message.timestamp || '')
+    if (Number.isFinite(ts) && ts > lastTs) lastTs = ts
+  }
+  const end = running ? Date.now() : Math.max(lastTs, start)
+  return { ms: Math.max(0, end - start), start, running }
+}
+
+function normalizeUsage(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw
+  const details = r.output_tokens_details && typeof r.output_tokens_details === 'object' ? r.output_tokens_details : null
+  const usage = {
+    inputTokens: Number(r.input_tokens ?? r.inputTokens ?? 0) || 0,
+    outputTokens: Number(r.output_tokens ?? r.outputTokens ?? 0) || 0,
+    cacheReadTokens: Number(r.cache_read_input_tokens ?? r.cacheReadTokens ?? 0) || 0,
+    cacheCreationTokens: Number(r.cache_creation_input_tokens ?? r.cacheCreationTokens ?? 0) || 0,
+    reasoningTokens: Number(details?.thinking_tokens ?? r.reasoningTokens ?? 0) || 0,
+  }
+  return Object.values(usage).some((value) => value > 0) ? usage : null
+}
+
+function uniqueOutputTokens(messages) {
+  let total = 0
+  const seen = new Set()
+  for (const message of messages) {
+    const usage = message?.usage
+    if (!usage) continue
+    const key = message.usageKey || message.messageId || message.id
+    if (key && seen.has(key)) continue
+    if (key) seen.add(key)
+    total += Number(usage.outputTokens) || 0
+  }
+  return total
+}
+
+function formatTokenTotal(tokens) {
+  if (!Number.isFinite(tokens) || tokens <= 0) return ''
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens >= 10_000_000 ? 0 : 1)}M tokens`
+  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K tokens`
+  return `${Math.round(tokens)} tokens`
+}
+
+function assistantTurnTokens(message) {
+  const messages = state.historyAcc.messages
+  const index = messages.findIndex((item) => item.id === message.id)
+  if (index < 0) return 0
+  const seen = new Set()
+  let total = 0
+  for (let i = index; i >= 0; i -= 1) {
+    const item = messages[i]
+    if (item.role === 'user') break
+    if (item.role !== 'assistant' || !item.usage) continue
+    const key = item.usageKey || item.messageId || item.id
+    if (key && seen.has(key)) continue
+    if (key) seen.add(key)
+    total += Number(item.usage.outputTokens) || 0
+  }
+  return total
+}
+
+function activityLiveDetail(messages) {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const blocks = messages[i].blocks || []
+    for (let j = blocks.length - 1; j >= 0; j -= 1) {
+      const block = blocks[j]
+      if (block.kind === 'thinking' && block.text) return '思考中'
+      if (block.kind === 'tool') {
+        const name = block.name || '工具'
+        const summary = summarizeTool(name, block.input)
+        return summary ? `${toolDisplayName(name)} ${summary}` : toolDisplayName(name)
+      }
+    }
+  }
+  return '处理中'
+}
+
+function activityStatsHtml(messages, running) {
+  const timing = activityTiming(messages, running)
+  const tokens = uniqueOutputTokens(messages)
+  const items = []
+  if (timing && timing.ms >= 1000) {
+    items.push(`<span class="activity-duration"${running ? ` data-start="${timing.start}"` : ''} title="处理用时">${escapeHtml(formatElapsed(timing.ms))}</span>`)
+  }
+  if (tokens > 0) items.push(`<span class="activity-tokens" title="本轮已生成 token">${escapeHtml(formatTokenTotal(tokens))}</span>`)
+  const detail = running ? activityLiveDetail(messages) : activitySummary(messages).meta
+  if (detail) items.push(`<span class="activity-detail">${escapeHtml(detail)}</span>`)
+  if (!items.length) return ''
+  return `<span class="activity-meta">${items.join('<span class="activity-foot-sep" aria-hidden="true">·</span>')}</span>`
+}
+
 function renderActivityGroup(messages) {
   const first = messages[0]
   const key = `activity:${first.id}`
   const open = detailIsOpen(key, false)
-  const { meta, running } = activitySummary(messages)
+  const { running } = activitySummary(messages)
   const title = running ? '正在处理' : '工作过程'
   const inner = messages.map((message) => renderAssistantMessage(message)).join('')
   return `<div class="activity-group" data-activity-group="${escapeHtml(first.id)}">
@@ -1837,11 +1960,20 @@ function renderActivityGroup(messages) {
       <summary>
         <span class="thinking-ic" aria-hidden="true">✦</span>
         <span class="activity-title">${title}</span>
-        <span class="activity-meta">${escapeHtml(meta)}</span>
+        ${activityStatsHtml(messages, running)}
       </summary>
       <div class="activity-body">${inner}</div>
     </details>
   </div>`
+}
+
+function syncActivityStats(card, messages, running) {
+  if (!card) return
+  const old = $('.activity-meta', card)
+  const title = $('.activity-title', card)
+  if (old) old.remove()
+  const html = activityStatsHtml(messages, running)
+  if (html && title) title.insertAdjacentHTML('afterend', html)
 }
 
 function refreshActivityGroupHeader(groupEl) {
@@ -1855,23 +1987,22 @@ function refreshActivityGroupHeader(groupEl) {
   while (end < messages.length && isActivityOnlyMessage(messages[end]) && messageDayKey(messages[end]) === dayKey) end += 1
   const card = $('.activity-card', groupEl)
   if (!card) return
-  const { meta, running } = activitySummary(messages.slice(start, end))
+  const groupMessages = messages.slice(start, end)
+  const { running } = activitySummary(groupMessages)
   card.classList.toggle('is-running', running)
   const title = $('.activity-title', card)
   if (title) title.textContent = running ? '正在处理' : '工作过程'
-  const metaEl = $('.activity-meta', card)
-  if (metaEl) metaEl.textContent = meta
+  syncActivityStats(card, groupMessages, running)
 }
 
 function updateActivityGroupElement(groupEl, groupMessages) {
   const card = $('.activity-card', groupEl)
   if (!card) return false
-  const { meta, running } = activitySummary(groupMessages)
+  const { running } = activitySummary(groupMessages)
   card.classList.toggle('is-running', running)
   const title = $('.activity-title', card)
   if (title) title.textContent = running ? '正在处理' : '工作过程'
-  const metaEl = $('.activity-meta', card)
-  if (metaEl) metaEl.textContent = meta
+  syncActivityStats(card, groupMessages, running)
   const body = $('.activity-body', card)
   if (!body) return false
   const existingIds = new Set($$('[data-message-id]', body).map((item) => item.dataset.messageId))
@@ -2270,6 +2401,8 @@ function commitDraft(extraKeys = []) {
     blocks,
     timestamp: new Date().toISOString(),
     streamed: true,
+    messageId: draft.msgId || undefined,
+    usage: draft.usage || undefined,
   }
   state.historyAcc.messages.push(message)
   renderAllMessages()
@@ -2307,6 +2440,8 @@ function finalizeDraftFromAssistantEvent(cliMessage, content) {
     }
   }
   if (cliMessage.uuid) draft.uuid = cliMessage.uuid
+  const usage = normalizeUsage(cliMessage.message?.usage)
+  if (usage) draft.usage = usage
   return Boolean(commitDraft())
 }
 
@@ -2410,6 +2545,8 @@ function handleAssistantMessage(cliMessage) {
     role: 'assistant',
     blocks,
     timestamp: cliMessage.timestamp || new Date().toISOString(),
+    messageId: msgId || undefined,
+    usage: normalizeUsage(cliMessage.message?.usage) || undefined,
   })
   markSessionActivity(state.activeKey)
   renderAllMessages()
@@ -2554,14 +2691,46 @@ function handleSystemMessage(cliMessage, replay = false) {
   }
 }
 
+function applyCodexResultMeta(cliMessage) {
+  if (state.activeSession?.backend !== 'codex') return false
+  const usage = normalizeUsage(cliMessage.usage)
+  if (!usage) return false
+  const messages = state.historyAcc.messages
+  let lastUserIndex = -1
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].role === 'user') {
+      lastUserIndex = i
+      break
+    }
+  }
+  if (lastUserIndex < 0) return false
+  const turnId = typeof cliMessage.turn_id === 'string' && cliMessage.turn_id ? cliMessage.turn_id : ''
+  const usageKey = turnId
+    ? `codex-turn:${turnId}`
+    : `codex-turn-local:${messages[lastUserIndex].id}`
+  let changed = false
+  for (let i = lastUserIndex + 1; i < messages.length; i += 1) {
+    const message = messages[i]
+    if (message.role !== 'assistant') continue
+    if (message.usageKey !== usageKey || !message.usage) {
+      message.usageKey = usageKey
+      message.usage = usage
+      changed = true
+    }
+  }
+  return changed
+}
+
 function handleResultMessage(cliMessage, replay = false) {
   commitDraft()
+  const codexMetaChanged = applyCodexResultMeta(cliMessage)
   state.localBusy = false
   state.phase = undefined
   if (!replay && cliMessage.is_error === true) {
     pushSystemMessage(String(cliMessage.result || cliMessage.subtype || '本轮执行出错'), 'error')
-    renderAllMessages()
+    renderAllMessages(codexMetaChanged ? { rebuild: true } : {})
   } else {
+    if (codexMetaChanged) renderAllMessages({ rebuild: true })
     updateComposerState()
     renderInspector()
   }
@@ -3177,6 +3346,9 @@ function messageFingerprint(message) {
     message.timestamp || '',
     message.compactMeta || null,
     message.blocks || [],
+    message.messageId || '',
+    message.usageKey || '',
+    message.usage || null,
   ])
 }
 
@@ -3333,6 +3505,7 @@ function selectSession(key, options = {}) {
   }
   saveActiveSessionView()
   leaveActiveSessionRuntime()
+  resetPromptHistoryNav()
   state.activeKey = session.key
   state.activeSession = session
   if (state.filter !== 'all' && session.backend !== state.filter) {
@@ -3366,9 +3539,14 @@ async function refreshSessions(options = {}) {
     if (!Array.isArray(sessions)) throw new Error('会话列表格式不正确')
     state.backendReady = true
     setBackendAvailability(true)
-    const virtual = state.activeSession?.sessionId === 'new' && !sessions.some((session) => session.key === state.activeSession.key)
-      ? state.activeSession
-      : null
+    const activeSession = state.activeSession
+    const activeMissing = activeSession && !sessions.some((session) => session.key === activeSession.key)
+    const preserveActive = activeMissing && (
+      activeSession.sessionId === 'new'
+      || activeSession.managed?.spawned === true
+      || activeSession.live != null
+    )
+    const virtual = preserveActive ? activeSession : null
     state.sessions = virtual ? [virtual, ...sessions] : sessions
     syncSessionOrder()
     state.appReady = true
@@ -3431,6 +3609,100 @@ function refreshCurrentView(showFeedback = true) {
 // Sending, stopping, images and approvals
 // ---------------------------------------------------------------------------
 
+const PROMPT_HISTORY_KEY = 'agent-desktop.promptHistory'
+const PROMPT_HISTORY_LIMIT = 100
+
+function readPromptHistoryMap() {
+  const raw = readStoredJson(PROMPT_HISTORY_KEY, {})
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+}
+
+function promptHistoryList() {
+  const session = state.activeSession
+  if (!session) return []
+  const storedMap = readPromptHistoryMap()
+  const stored = Array.isArray(storedMap[session.key]) ? storedMap[session.key] : []
+  const fromHistory = state.historyAcc.messages
+    .filter((message) => message.role === 'user')
+    .map((message) => userTextOf(message).trim())
+    .filter(Boolean)
+  const seen = new Set()
+  const merged = []
+  for (const text of [...fromHistory, ...stored].reverse()) {
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    merged.push(text)
+  }
+  return merged.reverse().slice(-PROMPT_HISTORY_LIMIT)
+}
+
+function rememberPromptInput(text) {
+  const session = state.activeSession
+  const clean = String(text || '').trim()
+  if (!session || !clean) return
+  const map = readPromptHistoryMap()
+  const list = (Array.isArray(map[session.key]) ? map[session.key] : [])
+    .filter((item) => typeof item === 'string' && item.trim() && item.trim() !== clean)
+  list.push(clean)
+  map[session.key] = list.slice(-PROMPT_HISTORY_LIMIT)
+  writeStoredJson(PROMPT_HISTORY_KEY, map)
+}
+
+function resetPromptHistoryNav() {
+  state.promptHistoryIndex = -1
+  state.promptHistoryDraft = null
+  state.promptHistoryCache = []
+}
+
+function applyPromptHistoryValue(value) {
+  const input = els.promptInput
+  input.value = value
+  growPromptInput()
+  updateComposerState()
+  const end = input.value.length
+  requestAnimationFrame(() => {
+    try { input.setSelectionRange(end, end) } catch {}
+  })
+}
+
+function navigatePromptHistory(direction, event) {
+  if (state.composerMenu) return false
+  const input = els.promptInput
+  const value = input.value
+  const start = input.selectionStart ?? 0
+  const end = input.selectionEnd ?? 0
+  const onFirstLine = !value.slice(0, start).includes('\n')
+  const onLastLine = !value.slice(end).includes('\n')
+  if (direction < 0) {
+    if (!onFirstLine) return false
+    if (state.promptHistoryIndex < 0) {
+      const list = promptHistoryList()
+      if (!list.length) return false
+      state.promptHistoryCache = list
+      state.promptHistoryDraft = value
+      state.promptHistoryIndex = list.length
+    }
+    event.preventDefault()
+    if (state.promptHistoryIndex > 0) {
+      state.promptHistoryIndex -= 1
+      applyPromptHistoryValue(state.promptHistoryCache[state.promptHistoryIndex])
+    }
+    return true
+  }
+  if (!onLastLine || state.promptHistoryIndex < 0) return false
+  event.preventDefault()
+  const list = state.promptHistoryCache
+  state.promptHistoryIndex += 1
+  if (state.promptHistoryIndex >= list.length) {
+    const draft = state.promptHistoryDraft ?? ''
+    resetPromptHistoryNav()
+    applyPromptHistoryValue(draft)
+  } else {
+    applyPromptHistoryValue(list[state.promptHistoryIndex])
+  }
+  return true
+}
+
 function sendCurrentMessage(textOverride = null) {
   const session = state.activeSession
   if (!session) {
@@ -3485,6 +3757,8 @@ function sendCurrentMessage(textOverride = null) {
   }
   try {
     state.ws.send(JSON.stringify(payload))
+    if (text) rememberPromptInput(text)
+    resetPromptHistoryNav()
   } catch (error) {
     state.localBusy = false
     pushSystemMessage(`发送失败：${error?.message || error}`, 'error')
@@ -3925,6 +4199,32 @@ async function browseDirectory(path) {
     ns.loading = false
     els.directoryBrowser.innerHTML = `<div class="directory-message"><b>无法读取这个目录</b><span>${escapeHtml(error.message || '目录不存在或没有访问权限')}</span></div>`
     showNewSessionError(error.message || '无法读取目录')
+  }
+}
+
+async function pickDirectoryWithDialog() {
+  const ns = state.newSession
+  if (ns.loadingPicker) return
+  const initial = els.newSessionCwd.value.trim() || ns.browsePath || ''
+  ns.loadingPicker = true
+  els.directoryGoBtn.disabled = true
+  els.directoryGoBtn.textContent = '选择中…'
+  showNewSessionError('')
+  try {
+    const data = await api('/api/fs/pick-directory', { method: 'POST', body: { initial } })
+    if (!state.newSession.open || data?.canceled) return
+    const picked = typeof data?.path === 'string' ? data.path.trim() : ''
+    if (!picked) return
+    ns.selectedPath = picked
+    els.newSessionCwd.value = picked
+    els.newSessionHint.textContent = `已选择：${picked}。点击右下角即可创建会话。`
+    await browseDirectory(picked)
+  } catch (error) {
+    if (state.newSession.open) showNewSessionError(error?.message || '无法打开目录选择窗口')
+  } finally {
+    ns.loadingPicker = false
+    els.directoryGoBtn.disabled = false
+    els.directoryGoBtn.textContent = '选择目录'
   }
 }
 
@@ -4546,7 +4846,12 @@ function bindEvents() {
     const msgCopy = event.target.closest('[data-copy-message]')
     if (msgCopy) {
       const message = findMessageById(msgCopy.dataset.copyMessage)
-      if (message) void copyText(userTextOf(message), '消息已复制')
+      if (message) {
+        const text = message.role === 'assistant'
+          ? (message.blocks || []).filter((block) => block.kind === 'text' && block.text).map((block) => block.text).join('\n\n').trim()
+          : userTextOf(message)
+        if (text) void copyText(text, '消息已复制')
+      }
       return
     }
     const link = event.target.closest('a[href]')
@@ -4576,11 +4881,15 @@ function bindEvents() {
   })
 
   els.promptInput.addEventListener('input', () => {
+    resetPromptHistoryNav()
     growPromptInput()
     updateComposerState()
   })
   els.promptInput.addEventListener('keydown', (event) => {
     if (event.isComposing || event.keyCode === 229) return
+    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (navigatePromptHistory(event.key === 'ArrowUp' ? -1 : 1, event)) return
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       const hasInput = Boolean(els.promptInput.value.trim() || state.attachments.length)
@@ -4742,7 +5051,7 @@ function bindEvents() {
   els.newSessionModal.addEventListener('mousedown', (event) => {
     if (event.target === els.newSessionModal) closeNewSessionModal()
   })
-  els.directoryGoBtn.addEventListener('click', () => void browseDirectory(els.newSessionCwd.value.trim()))
+  els.directoryGoBtn.addEventListener('click', () => void pickDirectoryWithDialog())
   els.newSessionCwd.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
       event.preventDefault()
@@ -5009,9 +5318,21 @@ function setupPaneResizers() {
   bind($('#inspectorResizer'), 'inspector')
 }
 
+function setupActivityTicker() {
+  setInterval(() => {
+    $$('.activity-card.is-running .activity-duration[data-start]').forEach((el) => {
+      const start = Number(el.dataset.start)
+      if (!Number.isFinite(start)) return
+      const next = formatElapsed(Date.now() - start)
+      if (next && el.textContent !== next) el.textContent = next
+    })
+  }, 1000)
+}
+
 async function init() {
   setupNativeShell()
   setupPaneResizers()
+  setupActivityTicker()
   setTheme(initialTheme, false)
   bindEvents()
   syncSidebarRailClass()

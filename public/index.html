@@ -81,7 +81,6 @@
                 <label class="u429-f">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.3"/><path d="m13.2 13.2 3.6 3.6"/></svg>
                   <input class="u429-in" id="sessionSearch" type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-label="搜索历史会话" placeholder="搜索历史会话" autocomplete="off" spellcheck="false" />
-                  <kbd class="u429-kb" aria-hidden="true">/</kbd>
                 </label>
                 <div class="u429-dd"><i class="u429-pill" aria-hidden="true"></i><div class="u429-lb" id="sessionSearchResults" role="listbox"></div></div>
               </div>
@@ -336,7 +335,7 @@
             <label for="newSessionCwd">项目目录</label>
             <div class="directory-input-wrap">
               <input type="text" id="newSessionCwd" spellcheck="false" placeholder="例如 D:\projects\my-app" autocomplete="off" />
-              <button type="button" id="directoryGoBtn">打开</button>
+              <button type="button" id="directoryGoBtn" aria-label="选择项目目录" title="打开系统文件夹选择窗口，选择项目目录">选择目录</button>
             </div>
           </div>
           <div class="directory-quick" id="directoryQuick"></div>

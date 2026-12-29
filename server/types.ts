@@ -13,8 +13,19 @@ export interface HistoryBlock {
   src?: string
 }
 
+export interface HistoryUsage {
+  inputTokens?: number
+  outputTokens?: number
+  cacheReadTokens?: number
+  cacheCreationTokens?: number
+  reasoningTokens?: number
+}
+
 export interface HistoryMessage {
   uuid?: string
+  messageId?: string
+  usageKey?: string
+  usage?: HistoryUsage
   role: 'user' | 'assistant' | 'system'
   subtype?: string
   blocks: HistoryBlock[]

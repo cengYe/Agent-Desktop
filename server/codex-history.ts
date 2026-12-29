@@ -12,7 +12,16 @@ interface HistoryTurn {
   id?: string
   startedAt?: number | null
   completedAt?: number | null
+  durationMs?: number | null
+  duration_ms?: number | null
   items?: ThreadItem[]
+}
+
+interface RolloutTimeline {
+  itemTimes: Map<string, number>
+  turnStarts: Map<string, number>
+  turnEnds: Map<string, number>
+  turnUsage: Map<string, number>
 }
 
 export interface ThreadMetaCache {
@@ -89,10 +98,31 @@ async function readPaginatedTurns(rpcRequest: RpcRequestFn, threadId: string): P
   return turns
 }
 
-function turnsToHistory(turns: HistoryTurn[]): HistoryMessage[] {
+function epochMs(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined
+  return value >= 1e12 ? value : value * 1000
+}
+
+function turnsToHistory(turns: HistoryTurn[], timeline: RolloutTimeline): HistoryMessage[] {
   const out: HistoryMessage[] = []
   for (const turn of turns) {
-    out.push(...itemsToHistory(turn.items ?? [], typeof turn.id === 'string' ? turn.id : undefined))
+    const turnId = typeof turn.id === 'string' && turn.id ? turn.id : undefined
+    const rpcStart = epochMs(turn.startedAt)
+    const rpcEnd = epochMs(turn.completedAt)
+    const durationMs = typeof turn.durationMs === 'number' ? turn.durationMs : turn.duration_ms
+    const turnStartMs = (turnId ? timeline.turnStarts.get(turnId) : undefined) ?? rpcStart
+    const turnEndMs = (turnId ? timeline.turnEnds.get(turnId) : undefined)
+      ?? rpcEnd
+      ?? (turnStartMs != null && typeof durationMs === 'number' && durationMs >= 0 ? turnStartMs + durationMs : undefined)
+    const outputTokens = turnId ? timeline.turnUsage.get(turnId) : undefined
+    const usage = outputTokens && outputTokens > 0 ? { outputTokens } : undefined
+    out.push(...itemsToHistory(turn.items ?? [], turnId, {
+      itemTimes: timeline.itemTimes,
+      usage,
+      usageKey: usage && turnId ? `codex-turn:${turnId}` : undefined,
+      turnStartMs,
+      turnEndMs,
+    }))
   }
   return out
 }
@@ -137,14 +167,87 @@ async function readLastCompactedSummary(home: string, threadId: string): Promise
   }
 }
 
+async function readRolloutTimeline(home: string, threadId: string): Promise<RolloutTimeline> {
+  const timeline: RolloutTimeline = {
+    itemTimes: new Map(),
+    turnStarts: new Map(),
+    turnEnds: new Map(),
+    turnUsage: new Map(),
+  }
+  try {
+    const f = await locateRollout(home, threadId)
+    if (!f) return timeline
+    const handleLine = (line: string) => {
+      const trimmed = line.trim()
+      if (!trimmed) return
+      let rec: { timestamp?: unknown; type?: string; payload?: Record<string, unknown> }
+      try {
+        rec = JSON.parse(trimmed)
+      } catch {
+        return
+      }
+      const payload = rec.payload && typeof rec.payload === 'object' ? rec.payload : {}
+      const tsMs = typeof rec.timestamp === 'string' ? Date.parse(rec.timestamp) : NaN
+      if (rec.type === 'event_msg') {
+        const subtype = payload.type
+        const turnId = typeof payload.turn_id === 'string' ? payload.turn_id : ''
+        if (subtype === 'item_completed') {
+          const item = payload.item as { id?: unknown } | undefined
+          const id = typeof item?.id === 'string' ? item.id : ''
+          const time = epochMs(payload.completed_at_ms) ?? epochMs(payload.started_at_ms) ?? (Number.isFinite(tsMs) ? tsMs : undefined)
+          if (id && time != null) timeline.itemTimes.set(id, time)
+        } else if (subtype === 'task_started' && turnId) {
+          const start = epochMs(payload.started_at) ?? (Number.isFinite(tsMs) ? tsMs : undefined)
+          if (start != null) timeline.turnStarts.set(turnId, start)
+        } else if (subtype === 'task_complete' && turnId) {
+          const start = epochMs(payload.started_at) ?? (Number.isFinite(tsMs) ? tsMs : undefined)
+          if (start != null && !timeline.turnStarts.has(turnId)) timeline.turnStarts.set(turnId, start)
+          const duration = typeof payload.duration_ms === 'number' && Number.isFinite(payload.duration_ms) ? payload.duration_ms : undefined
+          const end = epochMs(payload.completed_at)
+            ?? (Number.isFinite(tsMs) ? tsMs : undefined)
+            ?? (start != null && duration != null ? start + duration : undefined)
+          if (end != null) timeline.turnEnds.set(turnId, end)
+        }
+      } else if (rec.type === 'response_item') {
+        const id = typeof payload.id === 'string' ? payload.id : ''
+        if (id && Number.isFinite(tsMs) && !timeline.itemTimes.has(id)) timeline.itemTimes.set(id, tsMs)
+      } else if (rec.type === 'token_usage_record') {
+        const turnId = typeof payload.turn_id === 'string' ? payload.turn_id : ''
+        const usage = payload.usage as Record<string, unknown> | undefined
+        const output = Number(usage?.output_tokens ?? usage?.outputTokens ?? 0) || 0
+        if (turnId && output > 0) timeline.turnUsage.set(turnId, (timeline.turnUsage.get(turnId) ?? 0) + output)
+      }
+    }
+    const reader = f.stream().getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (value) buffer += decoder.decode(value, { stream: !done })
+      let index = buffer.indexOf('\n')
+      while (index >= 0) {
+        handleLine(buffer.slice(0, index))
+        buffer = buffer.slice(index + 1)
+        index = buffer.indexOf('\n')
+      }
+      if (done) {
+        if (buffer.trim()) handleLine(buffer)
+        break
+      }
+    }
+  } catch {}
+  return timeline
+}
+
 export async function readHistoryForThread(rpcRequest: RpcRequestFn, threadId: string, ctx: ThreadMetaCache): Promise<HistoryMessage[]> {
+  const timelinePromise = readRolloutTimeline(ctx.home, threadId)
   const mode = (await threadMeta(rpcRequest, threadId, ctx)).historyMode
   let msgs: HistoryMessage[]
   if (mode !== 'paginated') {
-    msgs = turnsToHistory(await readLegacyTurns(rpcRequest, threadId))
+    msgs = turnsToHistory(await readLegacyTurns(rpcRequest, threadId), await timelinePromise)
   } else {
     try {
-      msgs = turnsToHistory(await readPaginatedTurns(rpcRequest, threadId))
+      msgs = turnsToHistory(await readPaginatedTurns(rpcRequest, threadId), await timelinePromise)
     } catch (e) {
       if (!(e instanceof RpcError && (e.code === -32601 || e.code === -32603))) throw e
       let probe: Array<{ completedAt?: number | null }> | undefined

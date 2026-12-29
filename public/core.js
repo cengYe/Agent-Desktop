@@ -456,6 +456,7 @@ function renderMarkdownUncached(input) {
     if (unordered || ordered) {
       const kind = ordered ? 'ol' : 'ul'
       const items = []
+      let allTasks = kind === 'ul'
       const itemPattern = ordered ? /^(\s*)\d+[.)]\s+(.*)$/ : /^(\s*)[-*+]\s+(.*)$/
       while (index < lines.length) {
         const match = itemPattern.exec(lines[index])
@@ -466,11 +467,13 @@ function renderMarkdownUncached(input) {
         if (task) {
           content = task[2]
           className = task[1].toLowerCase() === 'x' ? ' class="task-item is-done"' : ' class="task-item"'
+        } else {
+          allTasks = false
         }
         items.push(`<li${className}>${renderInline(content)}</li>`)
         index += 1
       }
-      out.push(`<${kind}${kind === 'ul' ? ' class="task-list"' : ''}>${items.join('')}</${kind}>`)
+      out.push(`<${kind}${allTasks && items.length > 0 ? ' class="task-list"' : ''}>${items.join('')}</${kind}>`)
       continue
     }
 
@@ -610,7 +613,16 @@ export function normalizeHistoryMessage(raw, index = 0) {
 
   return {
     message: blocks.length > 0
-      ? { id, role: raw.role || 'assistant', blocks, timestamp: raw.timestamp, rewindable: raw.rewindable === true }
+      ? {
+          id,
+          role: raw.role || 'assistant',
+          blocks,
+          timestamp: raw.timestamp,
+          rewindable: raw.rewindable === true,
+          messageId: raw.messageId || undefined,
+          usageKey: raw.usageKey || undefined,
+          usage: raw.usage && typeof raw.usage === 'object' ? raw.usage : undefined,
+        }
       : null,
     results,
   }

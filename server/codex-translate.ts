@@ -2,7 +2,7 @@
 // 策略：把 ThreadItem 生命周期翻译成前端 blocks.ts 已理解的 assistant/stream_event/
 // tool_use/tool_result 序列，前端零改动渲染 Codex 会话。
 
-import type { CliMessage, HistoryBlock, HistoryMessage } from './types'
+import type { CliMessage, HistoryBlock, HistoryMessage, HistoryUsage } from './types'
 import { resolveUpload } from './uploads'
 import { warn } from './util'
 
@@ -595,6 +595,7 @@ export function turnCompletedMsg(threadId: string, turn: Params, lastUsage?: Rec
     total_cost_usd: 0,
     usage: lastUsage?.outputTokens != null ? { output_tokens: lastUsage.outputTokens } : {},
     ...(durMs != null && durMs >= 0 ? { duration_ms: Math.round(durMs) } : {}),
+    ...(typeof turn.id === 'string' && turn.id ? { turn_id: turn.id } : {}),
   }
 }
 
@@ -626,11 +627,20 @@ function pushToolPair(
 /** turn.items[] → 历史消息序列（tool_use/tool_result 跨消息配对由前端归并）。
  *  turnId 存在时：该轮首条 userMessage 以 turnId 为 uuid 且 rewindable——
  *  供 /rewind 分叉回滚定位（thread/fork 的 beforeTurnId 目标）。 */
-export function itemsToHistory(items: ThreadItem[], turnId?: string): HistoryMessage[] {
+export interface HistoryEnrichment {
+  itemTimes?: Map<string, number>
+  usage?: HistoryUsage
+  usageKey?: string
+  turnStartMs?: number
+  turnEndMs?: number
+}
+
+export function itemsToHistory(items: ThreadItem[], turnId?: string, opts: HistoryEnrichment = {}): HistoryMessage[] {
   const out: HistoryMessage[] = []
   let firstUserMarked = false
   for (const item of items) {
     const uuid = item.id
+    const before = out.length
     switch (item.type) {
       case 'userMessage': {
         const blocks = userInputBlocks(item.content)
@@ -739,6 +749,18 @@ export function itemsToHistory(items: ThreadItem[], turnId?: string): HistoryMes
           warn('[codex] 历史里出现未识别的 ThreadItem 类型，已跳过', { itemType: item.type })
         }
         break
+    }
+    for (let i = before; i < out.length; i += 1) {
+      const message = out[i]!
+      if (message.role === 'user' || message.role === 'assistant') {
+        const time = (item.id ? opts.itemTimes?.get(item.id) : undefined)
+          ?? (message.role === 'user' ? opts.turnStartMs : opts.turnEndMs)
+        if (time != null && Number.isFinite(time)) message.timestamp = new Date(time).toISOString()
+        if (message.role === 'assistant' && opts.usage) {
+          message.usage = opts.usage
+          if (opts.usageKey) message.usageKey = opts.usageKey
+        }
+      }
     }
   }
   return out

@@ -14,6 +14,7 @@ import {
   type ThreadItem,
 } from './codex-translate'
 import { saveUpload } from './uploads'
+import { defaultMode } from './session-modes'
 import { errorMessage, log, warn } from './util'
 import type { ApprovalDecision, CliMessage, ConnectionMode, HistoryMessage } from './types'
 
@@ -129,6 +130,7 @@ export class CodexSession {
   private translator: ThreadTranslator | undefined
   private lastUsage: Record<string, number> | undefined
   private totalUsage: Record<string, number> | undefined
+  private turnStartOutputTokens: number | undefined
   private modelContextWindow: number | undefined
   private turnOverrides: Params = {}
   private starting: Promise<void> | undefined
@@ -155,7 +157,7 @@ export class CodexSession {
   }
 
   private rpcRequest(method: string, params?: unknown, timeoutMs?: number): Promise<unknown> {
-    return this.rpcRequest(method, params, timeoutMs, this.mode)
+    return this.runtime.rpcRequest(method, params, timeoutMs, this.mode)
   }
 
   rebind(cb: CodexCallbacks): void {
@@ -274,15 +276,22 @@ export class CodexSession {
       }
       case 'turn/started': {
         this.currentTurnId = (params.turn as { id?: string })?.id
+        this.turnStartOutputTokens = Number(this.totalUsage?.outputTokens) || 0
         this.setRunState('running')
         break
       }
       case 'turn/completed': {
         const turn = (params.turn as Params) ?? {}
+        const beforeTotal = this.turnStartOutputTokens
+        const afterTotal = Number(this.totalUsage?.outputTokens) || 0
+        const turnOutputTokens = beforeTotal != null && afterTotal >= beforeTotal
+          ? afterTotal - beforeTotal
+          : Number(this.lastUsage?.outputTokens) || 0
+        this.turnStartOutputTokens = undefined
         this.currentTurnId = undefined
         this.setRunState('idle')
         this.resetOutputBufs()
-        this.emit(turnCompletedMsg(this.threadId!, turn, this.lastUsage))
+        this.emit(turnCompletedMsg(this.threadId!, turn, { ...(this.lastUsage ?? {}), outputTokens: turnOutputTokens }))
         break
       }
       case 'thread/tokenUsage/updated': {
@@ -361,13 +370,16 @@ export class CodexSession {
           this.emit({ type: 'system', subtype: 'status', text: `⚠ ${err?.message ?? 'codex 错误'}（上游自动重试中）` })
           break
         }
+        const failedTurnId = this.currentTurnId
         this.currentTurnId = undefined
+        this.turnStartOutputTokens = undefined
         this.emit({
           type: 'result',
           subtype: 'error',
           is_error: true,
           result: err?.message ?? 'codex 错误',
           session_id: this.threadId,
+          ...(failedTurnId ? { turn_id: failedTurnId } : {}),
         })
         this.setRunState('idle')
         break
@@ -418,15 +430,13 @@ export class CodexSession {
     const input = [...imageInputs, ...(text.trim() ? [{ type: 'text', text }] : [])]
     if (input.length === 0) return
     if (sendMode === 'queue') {
-      void this.runtime
-        .rpcRequest('thread/queue/add', { threadId: this.threadId, input, clientUserMessageId: crypto.randomUUID() })
+      void this.rpcRequest('thread/queue/add', { threadId: this.threadId, input, clientUserMessageId: crypto.randomUUID() })
         .catch((e) => this.emitError(`排队失败: ${errorMessage(e)}`))
       return
     }
     if (sendMode === 'steer' && this.currentTurnId) {
       const turnId = this.currentTurnId
-      void this.runtime
-        .rpcRequest('turn/steer', { threadId: this.threadId, input, expectedTurnId: turnId })
+      void this.rpcRequest('turn/steer', { threadId: this.threadId, input, expectedTurnId: turnId })
         .catch(() => this.startTurn(input))
       return
     }
@@ -434,12 +444,11 @@ export class CodexSession {
   }
 
   private startTurn(input: unknown[]): void {
-    void this.runtime
-      .rpcRequest('turn/start', {
-        threadId: this.threadId,
-        input,
-        ...this.turnOverrides,
-      })
+    void this.rpcRequest('turn/start', {
+      threadId: this.threadId,
+      input,
+      ...this.turnOverrides,
+    })
       .catch((e) => this.emitError(`发送失败: ${errorMessage(e)}`))
   }
 
@@ -606,12 +615,12 @@ export class CodexRuntime {
     return this.reportedHome ?? process.env.CODEX_HOME ?? join(homedir(), '.codex')
   }
 
-  peekRpc(mode: ConnectionMode = 'agent'): RpcChannel | undefined {
+  peekRpc(mode: ConnectionMode = defaultMode()): RpcChannel | undefined {
     const rpc = this.rpcByMode.get(mode)
     return rpc && !rpc.exited ? rpc : undefined
   }
 
-  async ensureRpc(mode: ConnectionMode = 'agent'): Promise<RpcChannel> {
+  async ensureRpc(mode: ConnectionMode = defaultMode()): Promise<RpcChannel> {
     const existing = this.rpcByMode.get(mode)
     if (existing && !existing.exited) return existing
     const starting = this.startingByMode.get(mode)
@@ -651,7 +660,7 @@ export class CodexRuntime {
     }
   }
 
-  async rpcRequest(method: string, params?: unknown, timeoutMs?: number, mode: ConnectionMode = 'agent'): Promise<unknown> {
+  async rpcRequest(method: string, params?: unknown, timeoutMs?: number, mode: ConnectionMode = defaultMode()): Promise<unknown> {
     const rpc = await this.ensureRpc(mode)
     return rpc.request(method, params, { timeoutMs })
   }
@@ -772,7 +781,7 @@ export class CodexRuntime {
   }
 
   async listThreadsIfLive(archived = false): Promise<Params[] | undefined> {
-    const rpc = this.peekRpc('desktop') ?? this.peekRpc('agent')
+    const rpc = this.peekRpc() ?? this.peekRpc('desktop') ?? this.peekRpc('agent')
     if (!rpc) return undefined
     return this.paginate(
       'thread/list',

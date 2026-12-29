@@ -127,3 +127,49 @@ export function listDirectories(target: string) {
   const parentDir = dirname(target)
   return { path: target, parent: parentDir === target ? null : parentDir, entries, home }
 }
+
+export async function pickDirectory(initial?: string): Promise<string | null> {
+  if (process.platform !== 'win32') {
+    throw new FsBrowseError(501, '当前系统不支持系统目录选择窗口，请直接输入或粘贴目录路径')
+  }
+  const script = [
+    'Add-Type -AssemblyName System.Windows.Forms',
+    'Add-Type -AssemblyName System.Drawing',
+    '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
+    "$dialog.Description = '选择项目目录'",
+    '$dialog.ShowNewFolderButton = $true',
+    '$init = $env:AGENT_DESKTOP_PICK_INITIAL',
+    'if ($init -and (Test-Path -LiteralPath $init -PathType Container)) { $dialog.SelectedPath = $init }',
+    '$owner = New-Object System.Windows.Forms.Form',
+    "$owner.FormBorderStyle = 'None'",
+    '$owner.ShowInTaskbar = $false',
+    '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+    '$owner.Size = New-Object System.Drawing.Size(1, 1)',
+    '$owner.Opacity = 0',
+    '$owner.TopMost = $true',
+    '$owner.Show()',
+    '$result = $dialog.ShowDialog($owner)',
+    '$owner.Close()',
+    'if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dialog.SelectedPath) {',
+    '  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '  [Console]::Out.Write($dialog.SelectedPath)',
+    '}',
+  ].join('\n')
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  const proc = Bun.spawn(['powershell.exe', '-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+    env: { ...process.env, AGENT_DESKTOP_PICK_INITIAL: initial || '' },
+    stdin: 'ignore',
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  if (exitCode !== 0) {
+    throw new FsBrowseError(500, `无法打开目录选择窗口: ${stderr.trim() || `exit ${exitCode}`}`)
+  }
+  const picked = stdout.trim()
+  return picked || null
+}

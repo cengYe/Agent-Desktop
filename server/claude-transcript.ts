@@ -5,7 +5,7 @@ import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, 
 import { basename, join } from 'node:path'
 import { CLAUDE_DIR, DATA_DIR, ensureDir, readJsonFile, sanitizePath, transcriptPathOf, writeJsonFile } from './util'
 import { saveUpload } from './uploads'
-import type { HistoryBlock, HistoryMessage, HistoryPage } from './types'
+import type { HistoryBlock, HistoryMessage, HistoryPage, HistoryUsage } from './types'
 
 export interface DiscoveredSession {
   sessionId: string
@@ -334,8 +334,7 @@ function isInternalUserMessage(m: Record<string, unknown>): boolean {
 export function entryToHistoryMessage(
   obj: Record<string, unknown>,
   opts?: { allowSidechain?: boolean },
-): HistoryMessage | null {
-  const type = obj.type as string
+): HistoryMessage | null {  const type = obj.type as string
   if (type === 'system' && obj.subtype === 'compact_boundary') {
     const meta = (obj.compactMetadata ?? obj.compact_metadata ?? {}) as Record<string, unknown>
     return {
@@ -364,16 +363,32 @@ export function entryToHistoryMessage(
   if (type !== 'user' && type !== 'assistant') return null
   if (isInternalUserMessage(obj)) return null
   if (obj.isSidechain && !opts?.allowSidechain) return null
-  const message = obj.message as { content?: unknown } | undefined
+  const message = obj.message as { id?: unknown; content?: unknown; usage?: unknown } | undefined
   const blocks = cliContentToHistoryBlocks(message?.content)
   if (blocks.length === 0) return null
   return {
     uuid: obj.uuid as string | undefined,
+    messageId: typeof message?.id === 'string' ? message.id : undefined,
+    usage: normalizeHistoryUsage(message?.usage),
     role: type,
     blocks,
     timestamp: obj.timestamp as string | undefined,
     isMeta: obj.isMeta as boolean | undefined,
   }
+}
+
+function normalizeHistoryUsage(raw: unknown): HistoryUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const r = raw as Record<string, unknown>
+  const details = r.output_tokens_details as { thinking_tokens?: unknown } | undefined
+  const usage: HistoryUsage = {
+    inputTokens: Number(r.input_tokens ?? 0) || 0,
+    outputTokens: Number(r.output_tokens ?? 0) || 0,
+    cacheReadTokens: Number(r.cache_read_input_tokens ?? 0) || 0,
+    cacheCreationTokens: Number(r.cache_creation_input_tokens ?? 0) || 0,
+    reasoningTokens: Number(details?.thinking_tokens ?? 0) || 0,
+  }
+  return Object.values(usage).some((value) => value > 0) ? usage : undefined
 }
 
 interface ParsedTranscript {
