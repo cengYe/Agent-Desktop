@@ -107,8 +107,8 @@ Claude 会话按 Claude Desktop 的方式驱动本机 claude CLI；Codex 会话�
 
 ### Codex
 
-- 参考 Codex 桌面版：连接常驻的 `codex app-server --listen ws://127.0.0.1:<port>`（默认 7482，可用 `AGENT_DESKTOP_CODEX_WS_PORT` 覆盖）。若端口已在监听则直接复用，否则以 detached 方式启动并写日志到 `~/.agent-desktop/logs/codex-app-server.log`。
-- 由于 app-server 独立于 Agent-Desktop 生命周期，重启 Agent-Desktop 后可继续复用；Windows 上无需（也无法从管理员终端）启动 daemon 模式。
+- 参考 Codex 桌面版：连接常驻的 `codex app-server --listen ws://127.0.0.1:<port>`（默认 7482，可用 `AGENT_DESKTOP_CODEX_WS_PORT` 覆盖）。若端口已在监听且由当前版本启动则复用，否则在隐藏控制台中启动并写日志到 `~/.agent-desktop/logs/codex-app-server.log`；旧版无隐藏控制台的实例会被自动替换。
+- app-server 与 Codex 的 shell 子进程共用隐藏控制台，执行命令时不会弹出终端窗口；停止 Agent-Desktop 时会一并结束，Windows 上无需（也无法从管理员终端）启动 daemon 模式。
 - 通过 JSON-RPC 管理 `thread/list`、`thread/start`、`thread/resume`、`thread/turns/list`、`thread/items/list`、`model/list`、`turn/start`、`turn/steer`、`turn/interrupt` 等；审批请求转换为界面审批卡片。
 - 未知的 server request 会记录日志并礼貌拒绝；协议字段可用 `codex app-server generate-json-schema --out <dir>` 对照官方 schema。
 - 历史与列表优先使用 app-server，必要时回退到本机 `~/.codex/sessions` rollout 文件。

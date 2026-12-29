@@ -2,8 +2,8 @@
 // agent 模式保持原实现：自有 stdio 子进程 `codex app-server --stdio`。
 // desktop 模式参考 Codex 桌面版：连接常驻的 `codex app-server --listen ws://127.0.0.1:<port>`。
 
-import { spawn as spawnDetached } from 'node:child_process'
-import { closeSync, openSync } from 'node:fs'
+import { spawn as spawnDetached, spawnSync } from 'node:child_process'
+import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn, type Subprocess } from 'bun'
 import { DATA_DIR, childEnv, ensureDir, pumpLines, resolveCodexCommand, warn } from './util'
@@ -276,26 +276,67 @@ export function spawnCodexAppServer(): RpcClient {
   return RpcClient.spawn([resolveCodexCommand(), 'app-server', '--stdio'])
 }
 
+function recordedPidAlive(pidPath: string): boolean {
+  try {
+    const pid = Number(readFileSync(pidPath, 'utf8').trim())
+    if (!Number.isInteger(pid) || pid <= 0) return false
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function killLegacyDesktopServer(port: number): void {
+  if (process.platform !== 'win32') return
+  try {
+    const out = spawnSync('netstat.exe', ['-ano', '-p', 'tcp'], { encoding: 'utf8', windowsHide: true, timeout: 4000 })
+    const needle = `127.0.0.1:${port}`
+    let pid = 0
+    for (const line of (out.stdout || '').split(/\r?\n/)) {
+      if (!line.includes(needle) || !/LISTENING/i.test(line)) continue
+      const cols = line.trim().split(/\s+/)
+      const candidate = Number(cols[cols.length - 1])
+      if (candidate > 0) {
+        pid = candidate
+        break
+      }
+    }
+    if (!pid || pid === process.pid) return
+    const tl = spawnSync('tasklist.exe', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 4000 })
+    if (!/\bcodex\.exe\b/i.test(tl.stdout || '')) return
+    spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 4000 })
+  } catch {}
+}
+
 /**
- * Codex 桌面协议传输：优先复用已在监听的 app-server，否则以 detached 方式启动
- * `codex app-server --listen ws://127.0.0.1:<port>`，使其独立于 Agent-Desktop 生命周期。
+ * Codex 桌面协议传输：优先复用已在监听的 app-server，否则在隐藏控制台中启动
+ * `codex app-server --listen ws://127.0.0.1:<port>`，使其独立于 Agent-Desktop 生命周期，
+ * 同时让 Codex 的 shell 子进程继承隐藏控制台，避免执行命令时弹出终端窗口。
  */
 export async function connectCodexDesktop(port = CODEX_WS_PORT): Promise<WsRpcClient> {
   const url = codexDesktopUrl(port)
-  try {
-    return await WsRpcClient.connect(url, 800)
-  } catch {}
   const logsDir = ensureDir(join(DATA_DIR, 'logs'))
+  const pidPath = join(logsDir, 'codex-app-server.pid')
   const logPath = join(logsDir, 'codex-app-server.log')
+  try {
+    const existing = await WsRpcClient.connect(url, 800)
+    if (process.platform !== 'win32' || recordedPidAlive(pidPath)) return existing
+    // One-time migration: replace an older detached app-server that lacks a hidden console.
+    existing.kill()
+    killLegacyDesktopServer(port)
+    await Bun.sleep(300)
+  } catch {}
   let fd: number | undefined
+  let childPid: number | undefined
   try {
     fd = openSync(logPath, 'a')
     const child = spawnDetached(resolveCodexCommand(), ['app-server', '--listen', url], {
       env: childEnv(),
       stdio: ['ignore', fd, fd],
-      detached: true,
       windowsHide: true,
     })
+    childPid = child.pid
     child.unref()
   } catch (e) {
     warn('[codex-rpc] 启动 codex app-server --listen 失败:', e)
@@ -305,6 +346,11 @@ export async function connectCodexDesktop(port = CODEX_WS_PORT): Promise<WsRpcCl
         closeSync(fd)
       } catch {}
     }
+  }
+  if (childPid) {
+    try {
+      writeFileSync(pidPath, String(childPid), 'utf8')
+    } catch {}
   }
   const deadline = Date.now() + 15_000
   let lastError: unknown

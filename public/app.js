@@ -229,6 +229,7 @@ const state = {
   toolRefreshFrame: 0,
   socketResume: false,
   draft: null,
+  liveStreamMsgId: null,
   draftFrame: 0,
   inspectorFrame: 0,
   expandedBlocks: new Set(),
@@ -1879,6 +1880,29 @@ function normalizeUsage(raw) {
   return Object.values(usage).some((value) => value > 0) ? usage : null
 }
 
+function mergeUsage(current, incoming) {
+  if (!incoming) return current || null
+  if (!current) return incoming
+  const pick = (key) => Math.max(Number(current[key]) || 0, Number(incoming[key]) || 0)
+  const merged = {
+    inputTokens: pick('inputTokens'),
+    outputTokens: pick('outputTokens'),
+    cacheReadTokens: pick('cacheReadTokens'),
+    cacheCreationTokens: pick('cacheCreationTokens'),
+    reasoningTokens: pick('reasoningTokens'),
+  }
+  return Object.values(merged).some((value) => value > 0) ? merged : null
+}
+
+function usageEquals(a, b) {
+  if (!a || !b) return a === b
+  return a.inputTokens === b.inputTokens &&
+    a.outputTokens === b.outputTokens &&
+    a.cacheReadTokens === b.cacheReadTokens &&
+    a.cacheCreationTokens === b.cacheCreationTokens &&
+    a.reasoningTokens === b.reasoningTokens
+}
+
 function uniqueOutputTokens(messages) {
   let total = 0
   const seen = new Set()
@@ -2401,7 +2425,7 @@ function commitDraft(extraKeys = []) {
     blocks,
     timestamp: new Date().toISOString(),
     streamed: true,
-    messageId: draft.msgId || undefined,
+    messageId: draft.streamMsgId || draft.msgId || undefined,
     usage: draft.usage || undefined,
   }
   state.historyAcc.messages.push(message)
@@ -2441,22 +2465,49 @@ function finalizeDraftFromAssistantEvent(cliMessage, content) {
   }
   if (cliMessage.uuid) draft.uuid = cliMessage.uuid
   const usage = normalizeUsage(cliMessage.message?.usage)
-  if (usage) draft.usage = usage
+  if (usage) draft.usage = mergeUsage(draft.usage, usage) || draft.usage
   return Boolean(commitDraft())
+}
+
+function applyLiveStreamUsage(usage) {
+  if (!usage) return false
+  if (state.draft) state.draft.usage = mergeUsage(state.draft.usage, usage) || state.draft.usage
+  const msgId = state.liveStreamMsgId
+  if (!msgId) return false
+  let changed = false
+  for (const message of state.historyAcc.messages) {
+    if (message.role !== 'assistant' || message.messageId !== msgId) continue
+    const merged = mergeUsage(message.usage, usage)
+    if (merged && !usageEquals(message.usage, merged)) {
+      message.usage = merged
+      changed = true
+    }
+  }
+  return changed
 }
 
 function handleStreamEvent(cliMessage) {
   const event = cliMessage.event
   if (!event?.type) return
   if (event.type === 'message_start') {
-    state.draft = { msgId: event.message?.id || null, uuid: null, blocks: [] }
+    const initialUsage = normalizeUsage(event.message?.usage)
+    state.liveStreamMsgId = event.message?.id ? String(event.message.id) : null
+    state.draft = {
+      msgId: state.liveStreamMsgId,
+      streamMsgId: state.liveStreamMsgId,
+      uuid: null,
+      blocks: [],
+      usage: initialUsage || undefined,
+    }
     scheduleDraftRender()
     return
   }
   if (event.type === 'content_block_start') {
     const raw = event.content_block || {}
     const kind = raw.type === 'thinking' ? 'thinking' : raw.type === 'tool_use' ? 'tool' : 'text'
-    const index = event.index ?? ensureDraft().blocks.length
+    const draft = ensureDraft()
+    if (state.liveStreamMsgId) draft.streamMsgId = state.liveStreamMsgId
+    const index = event.index ?? draft.blocks.length
     ensureDraftBlock(index, kind, { toolId: raw.id, name: raw.name })
     if (raw.type === 'text' && raw.text) {
       const block = ensureDraftBlock(index, 'text')
@@ -2469,6 +2520,7 @@ function handleStreamEvent(cliMessage) {
     const delta = event.delta || {}
     if (delta.type === 'signature_delta') return
     const draft = ensureDraft()
+    if (state.liveStreamMsgId) draft.streamMsgId = state.liveStreamMsgId
     const index = event.index ?? Math.max(0, draft.blocks.length - 1)
     let block = draft.blocks.find((item) => item.idx === index)
     if (!block) block = ensureDraftBlock(index, delta.type === 'thinking_delta' ? 'thinking' : delta.type === 'input_json_delta' ? 'tool' : 'text')
@@ -2485,8 +2537,13 @@ function handleStreamEvent(cliMessage) {
     scheduleDraftRender()
     return
   }
+  if (event.type === 'message_delta' && event.usage) {
+    if (applyLiveStreamUsage(normalizeUsage(event.usage))) scheduleMessageRerender()
+    return
+  }
   if (event.type === 'message_stop') {
     commitDraft()
+    state.liveStreamMsgId = null
   }
 }
 
@@ -2520,13 +2577,30 @@ function handleAssistantMessage(cliMessage) {
   ]
   if (keys.some((key) => state.seen.has(key))) {
     addSeenKeys(keys)
-    if (uuid && msgId) {
-      const existing = state.historyAcc.messages.find((message) => message.id === msgId || message.id === `msg:${msgId}`)
-      if (existing && existing.id !== uuid) {
+    const existing = state.historyAcc.messages.find((message) =>
+      message.role === 'assistant' && (
+        (uuid && message.id === uuid) ||
+        (msgId && (message.messageId === msgId || message.id === msgId || message.id === `msg:${msgId}`))
+      ),
+    )
+    if (existing) {
+      let changed = false
+      if (msgId && !existing.messageId) {
+        existing.messageId = msgId
+        changed = true
+      }
+      const incomingUsage = normalizeUsage(cliMessage.message?.usage)
+      const merged = mergeUsage(existing.usage, incomingUsage)
+      if (merged && !usageEquals(existing.usage, merged)) {
+        existing.usage = merged
+        changed = true
+      }
+      if (uuid && msgId && existing.id !== uuid) {
         const previousId = existing.id
         existing.id = uuid
         updateMessageIdInDom(existing, previousId)
       }
+      if (changed) renderAllMessages({ rebuild: true })
     }
     return
   }
@@ -2721,16 +2795,47 @@ function applyCodexResultMeta(cliMessage) {
   return changed
 }
 
+function applyClaudeResultMeta(cliMessage) {
+  if (state.activeSession?.backend === 'codex') return false
+  const usage = normalizeUsage(cliMessage.usage)
+  if (!usage || !(Number(usage.outputTokens) > 0)) return false
+  const messages = state.historyAcc.messages
+  let lastUserIndex = -1
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].role === 'user') {
+      lastUserIndex = i
+      break
+    }
+  }
+  if (lastUserIndex < 0) return false
+  const turnMessages = messages.slice(lastUserIndex + 1).filter((message) => message.role === 'assistant')
+  if (!turnMessages.length) return false
+  if (turnMessages.some((message) => Number(message.usage?.outputTokens) > 0)) return false
+  const usageKey = `claude-turn-local:${messages[lastUserIndex].id}`
+  let changed = false
+  for (const message of turnMessages) {
+    if (message.usageKey !== usageKey || !usageEquals(message.usage, usage)) {
+      message.usageKey = usageKey
+      message.usage = usage
+      changed = true
+    }
+  }
+  return changed
+}
+
 function handleResultMessage(cliMessage, replay = false) {
   commitDraft()
+  state.liveStreamMsgId = null
   const codexMetaChanged = applyCodexResultMeta(cliMessage)
+  const claudeMetaChanged = applyClaudeResultMeta(cliMessage)
+  const metaChanged = codexMetaChanged || claudeMetaChanged
   state.localBusy = false
   state.phase = undefined
   if (!replay && cliMessage.is_error === true) {
     pushSystemMessage(String(cliMessage.result || cliMessage.subtype || '本轮执行出错'), 'error')
-    renderAllMessages(codexMetaChanged ? { rebuild: true } : {})
+    renderAllMessages(metaChanged ? { rebuild: true } : {})
   } else {
-    if (codexMetaChanged) renderAllMessages({ rebuild: true })
+    if (metaChanged) renderAllMessages({ rebuild: true })
     updateComposerState()
     renderInspector()
   }
@@ -3248,6 +3353,7 @@ function resetSessionRuntime(session) {
   cancelSessionFrames()
   clearActiveSocket()
   state.historyEpoch += 1
+  state.liveStreamMsgId = null
   state.live = { spawned: false, busy: false, waiting: false, pendingApprovalIds: [] }
   state.approvals = []
   state.initInfo = {}
