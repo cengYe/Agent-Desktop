@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import { claudeProcesses } from '../server/claude-session.ts'
-import { getHub, hubs, sweepIdleSessions } from '../server/engine.ts'
+import { getHub, hubs, sweepIdleSessions, wsMessage } from '../server/engine.ts'
 
 function makeHubWithFakeSession(key, overrides = {}) {
   const events = []
@@ -76,5 +76,29 @@ describe('idle session recycling', () => {
     expect(session.disposed).toBe(false)
     hubs.delete(hub.key)
     claudeProcesses.sessions.delete(approvalKey)
+  })
+
+  test('attach applies the client permission selection before a session is spawned', () => {
+    const key = 's|D--perm-test|33333333-4444-5555-6666-777777777777'
+    const hub = getHub(key)
+    const sent = []
+    const ws = {
+      data: { key },
+      send(raw) {
+        sent.push(JSON.parse(raw))
+      },
+    }
+    hub.clients.add(ws)
+    wsMessage(ws, JSON.stringify({
+      kind: 'attach',
+      permissionMode: 'bypassPermissions',
+      model: 'gpt-6',
+      effort: 'ultra',
+    }))
+    expect(hub.spawnOpts.permissionMode).toBe('bypassPermissions')
+    expect(hub.spawnOpts.model).toBe('gpt-6')
+    expect(hub.spawnOpts.effort).toBe('ultra')
+    expect(sent.some((event) => event.kind === 'status' && event.state?.permissionMode === 'bypassPermissions')).toBe(true)
+    hubs.delete(hub.key)
   })
 })

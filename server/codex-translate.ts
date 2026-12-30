@@ -577,6 +577,7 @@ export function mapThreadStatus(status: { type?: string } | undefined): 'idle' |
  *  前端按 claude stream-json 口径读 usage.output_tokens，camelCase 原样透传会静默丢 token 数） */
 export function turnCompletedMsg(threadId: string, turn: Params, lastUsage?: Record<string, number>): CliMessage {
   const failed = turn.status === 'failed'
+  const interrupted = turn.status === 'interrupted'
   const err = turn.error as { message?: string } | null | undefined
   // 回合耗时：协议正本 Turn.durationMs（0.149.0 实测已下发，见 rollout task_complete.duration_ms）。
   // 兜底链：snake_case 防御 → startedAt/completedAt（秒）差值；都没有则缺省（页脚只显示 tok）
@@ -588,9 +589,9 @@ export function turnCompletedMsg(threadId: string, turn: Params, lastUsage?: Rec
     (started != null && completed != null ? (completed - started) * 1000 : undefined)
   return {
     type: 'result',
-    subtype: failed ? 'error' : 'success',
-    is_error: failed,
-    result: failed ? (err?.message ?? 'turn failed') : '',
+    subtype: failed ? 'error' : interrupted ? 'error_during_execution' : 'success',
+    is_error: failed || interrupted,
+    result: failed ? (err?.message ?? 'turn failed') : interrupted ? (err?.message ?? 'interrupted') : '',
     session_id: threadId,
     total_cost_usd: 0,
     usage: lastUsage?.outputTokens != null ? { output_tokens: lastUsage.outputTokens } : {},

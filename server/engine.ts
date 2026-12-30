@@ -489,24 +489,28 @@ idleSweepTimer.unref?.()
 
 const FORCE_INTERRUPT_MS = 10_000
 
-function scheduleForceInterrupt(hub: Hub, session: ClaudeSession): void {
+function scheduleForceInterrupt(hub: Hub, session: ClaudeSession | CodexSession): void {
   if (hub.forceInterruptTimer) clearTimeout(hub.forceInterruptTimer)
+  const backend = backendOf(hub.key)
   hub.forceInterruptTimer = setTimeout(() => {
     hub.forceInterruptTimer = undefined
-    if (claudeProcesses.get(hub.key) !== session || session.exited || !session.busy || !session.interrupting) return
+    const current = backend === 'claude' ? claudeProcesses.get(hub.key) : codexRuntime.get(hub.key)
+    if (current !== session || session.exited || !session.busy || !session.interrupting) return
     clearPendingApprovals(hub)
-    broadcast(hub, { kind: 'cli', msg: { type: 'system', subtype: 'status', text: '⚠ Claude 进程未响应中断请求，已强制停止' } })
+    const label = backend === 'codex' ? 'Codex' : 'Claude'
+    broadcast(hub, { kind: 'cli', msg: { type: 'system', subtype: 'status', text: `⚠ ${label} 会话未响应中断请求，已强制停止` } })
     broadcast(hub, {
       kind: 'cli',
       msg: {
         type: 'result',
         subtype: 'error_during_execution',
         is_error: true,
-        result: '会话进程未响应中断请求，已强制停止',
+        result: '会话未响应中断请求，已强制停止',
         session_id: session.sessionId,
       },
     })
-    claudeProcesses.dispose(hub.key)
+    if (backend === 'claude') claudeProcesses.dispose(hub.key)
+    else codexRuntime.dispose(hub.key)
     pushStatus(hub)
   }, FORCE_INTERRUPT_MS)
   hub.forceInterruptTimer.unref?.()
@@ -879,6 +883,35 @@ export function wsMessage(ws: ServerWebSocket<WSData>, raw: string | Buffer): vo
   }
 }
 
+function applyClientSelectionControls(hub: Hub, data: Record<string, any>): void {
+  const live = sessionHandle(hub)
+  const active = live && !live.exited ? live : undefined
+  if (typeof data.permissionMode === 'string' && data.permissionMode && hub.spawnOpts.permissionMode !== data.permissionMode) {
+    hub.spawnOpts = { ...hub.spawnOpts, permissionMode: data.permissionMode }
+    if (active) {
+      try {
+        active.sendControl('set_permission_mode', { mode: data.permissionMode })
+      } catch {}
+    }
+  }
+  if (typeof data.model === 'string' && data.model && hub.spawnOpts.model !== data.model) {
+    hub.spawnOpts = { ...hub.spawnOpts, model: data.model }
+    if (active) {
+      try {
+        active.sendControl('set_model', { model: data.model })
+      } catch {}
+    }
+  }
+  if (typeof data.effort === 'string' && data.effort && hub.spawnOpts.effort !== data.effort) {
+    hub.spawnOpts = { ...hub.spawnOpts, effort: data.effort }
+    if (active) {
+      try {
+        active.write({ type: 'update_environment_variables', variables: { CLAUDE_CODE_EFFORT_LEVEL: data.effort } })
+      } catch {}
+    }
+  }
+}
+
 function handleClientMessage(hub: Hub, raw: string, ws?: ServerWebSocket<WSData>): void {
   let data: Record<string, any>
   try {
@@ -890,6 +923,7 @@ function handleClientMessage(hub: Hub, raw: string, ws?: ServerWebSocket<WSData>
     case 'attach': {
       if (data.mode) applyHubMode(hub, data.mode)
       if (data.opts?.mode) applyHubMode(hub, data.opts.mode)
+      applyClientSelectionControls(hub, data)
       if (backendOf(hub.key) === 'codex') {
         if (data.warm === true || data.opts || hub.key.startsWith('x|')) void ensureCodex(hub, data.opts)
         else pushStatus(hub)
@@ -913,6 +947,7 @@ function handleClientMessage(hub: Hub, raw: string, ws?: ServerWebSocket<WSData>
       break
     }
     case 'user': {
+      applyClientSelectionControls(hub, data)
       const sendMode = data.sendMode === 'steer' || data.sendMode === 'queue' ? data.sendMode : undefined
       const rawAttachments = Array.isArray(data.attachments) ? data.attachments : []
       const images: ImageAttachment[] = []
@@ -985,11 +1020,20 @@ function handleClientMessage(hub: Hub, raw: string, ws?: ServerWebSocket<WSData>
       }
       if (backendOf(hub.key) === 'codex') {
         const s = codexRuntime.get(hub.key)
-        if (s && !s.exited) s.sendControl(subtype, extra)
-        else if (subtype !== 'set_model' && subtype !== 'set_permission_mode') {
+        if (s && !s.exited) {
+          try {
+            s.sendControl(subtype, extra)
+          } catch (e) {
+            broadcastError(hub, `控制请求失败: ${errorMessage(e)}`)
+          }
+          pushStatus(hub)
+          if (subtype === 'interrupt') scheduleForceInterrupt(hub, s)
+        } else if (subtype !== 'set_model' && subtype !== 'set_permission_mode') {
           broadcastError(hub, '会话未启动：发送一条消息启动 CLI 后再执行该操作')
+          pushStatus(hub)
+        } else {
+          pushStatus(hub)
         }
-        pushStatus(hub)
         break
       }
       if (subtype === 'interrupt') {

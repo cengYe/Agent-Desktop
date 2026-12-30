@@ -259,7 +259,7 @@ export class WsRpcClient extends BaseRpcClient {
 
   kill(): void {
     if (this.dead) return
-    this.dead = true
+    this.failPending(new Error(`codex app-server WebSocket 已关闭 (${this.url})`), 1)
     try {
       this.socket.close()
     } catch {}
@@ -287,6 +287,28 @@ function recordedPidAlive(pidPath: string): boolean {
   }
 }
 
+function killPidIfCodex(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false
+  try {
+    const tl = spawnSync('tasklist.exe', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 4000 })
+    if (!/\bcodex\.exe\b/i.test(tl.stdout || '')) return false
+    spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 4000 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function killCodexDesktopServer(port = CODEX_WS_PORT): void {
+  if (process.platform !== 'win32') return
+  const pidPath = join(DATA_DIR, 'logs', 'codex-app-server.pid')
+  try {
+    const pid = Number(readFileSync(pidPath, 'utf8').trim())
+    if (killPidIfCodex(pid)) return
+  } catch {}
+  killLegacyDesktopServer(port)
+}
+
 function killLegacyDesktopServer(port: number): void {
   if (process.platform !== 'win32') return
   try {
@@ -302,10 +324,8 @@ function killLegacyDesktopServer(port: number): void {
         break
       }
     }
-    if (!pid || pid === process.pid) return
-    const tl = spawnSync('tasklist.exe', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 4000 })
-    if (!/\bcodex\.exe\b/i.test(tl.stdout || '')) return
-    spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 4000 })
+    if (!pid) return
+    killPidIfCodex(pid)
   } catch {}
 }
 

@@ -458,7 +458,7 @@ function renderRunStatus() {
     text = '会话空闲 · 进程在线'
   }
   const spawned = Boolean(session && (state.live.spawned || session.managed?.spawned))
-  const canEnd = Boolean(session && spawned && !busy && state.wsConnected)
+  const canEnd = Boolean(session && spawned && state.wsConnected)
   el.hidden = !text && !canEnd
   if (text || canEnd) el.dataset.state = stateKey || 'completed'
   else delete el.dataset.state
@@ -473,8 +473,10 @@ function renderRunStatus() {
     const button = document.createElement('button')
     button.type = 'button'
     button.className = 'run-status-end'
-    button.textContent = '结束会话'
-    button.title = '结束当前会话进程，保留对话记录；之后发送新消息会重新启动 CLI 继续此会话'
+    button.textContent = busy ? '强制结束' : '结束会话'
+    button.title = busy
+      ? '立即中断当前回合并结束会话进程，保留对话记录'
+      : '结束当前会话进程，保留对话记录；之后发送新消息会重新启动 CLI 继续此会话'
     button.addEventListener('click', () => void requestEndSession(session))
     el.appendChild(button)
   }
@@ -550,7 +552,7 @@ function selectedModelValue() {
 
 function selectedModeValue() {
   const key = state.activeKey
-  return state.live.permissionMode || state.permMode || storedValueFor(state.modeSelections, key) || ''
+  return state.live.permissionMode || storedValueFor(state.modeSelections, key) || state.permMode || ''
 }
 
 function selectedEffortValue() {
@@ -3484,6 +3486,12 @@ function connectSocket(epoch = state.socketEpoch) {
     setBackendAvailability(true)
     const attachFrame = { kind: 'attach' }
     if (state.activeSession?.mode) attachFrame.mode = state.activeSession.mode
+    const attachMode = selectedModeValue()
+    if (attachMode) attachFrame.permissionMode = attachMode
+    const attachModel = selectedModelValue()
+    if (attachModel) attachFrame.model = attachModel
+    const attachEffort = selectedEffortValue()
+    if (attachEffort) attachFrame.effort = attachEffort
     if (state.lastSeq > 0) attachFrame.fromSeq = state.lastSeq
     else if (state.socketResume) attachFrame.fromSeq = 0
     socket.send(JSON.stringify(attachFrame))
@@ -4253,6 +4261,9 @@ function sendCurrentMessage(textOverride = null) {
     kind: 'user',
     text,
     ...(wasBusy ? { sendMode: 'queue' } : {}),
+    ...(selectedModeValue() ? { permissionMode: selectedModeValue() } : {}),
+    ...(selectedModelValue() ? { model: selectedModelValue() } : {}),
+    ...(selectedEffortValue() ? { effort: selectedEffortValue() } : {}),
     ...(attachments.length
       ? { attachments: attachments.map((item) => ({ kind: item.kind === 'file' ? 'file' : 'image', name: item.name, mediaType: item.mediaType, dataBase64: item.dataBase64 })) }
       : {}),

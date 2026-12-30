@@ -3,7 +3,7 @@
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { connectCodexAppServer, RpcError, type RpcChannel } from './codex-rpc'
+import { connectCodexAppServer, killCodexDesktopServer, RpcError, type RpcChannel } from './codex-rpc'
 import { readHistoryForThread, threadMeta } from './codex-history'
 import { listThreadsFromDisk } from './codex-discovery'
 import {
@@ -128,6 +128,9 @@ export class CodexSession {
   private interruptRequested = false
   private clientCount = 0
   private currentTurnId: string | undefined
+  private nextStartId = 0
+  private pendingStartId = 0
+  private interruptSentForTurnId: string | undefined
   private approvals = new Map<string, { rpcId: number | string; input?: unknown; channel?: RpcChannel }>()
   readonly mode: ConnectionMode
   private translator: ThreadTranslator | undefined
@@ -153,6 +156,7 @@ export class CodexSession {
     this.threadId = opts.resumeThreadId
     this.cb = cb
     this.mode = opts.mode === 'desktop' ? 'desktop' : 'agent'
+    this.applyPermissionMode(opts.permissionMode)
   }
 
   get connectionMode(): ConnectionMode {
@@ -273,6 +277,7 @@ export class CodexSession {
     }
     this.translator = new ThreadTranslator()
     this.runtime.registerThread(this.threadId!, this)
+    this.applyPermissionMode(this.opts.permissionMode)
     if (this.opts.effort) this.turnOverrides.effort = this.opts.effort
     this.activityAt = Date.now()
     this.cb.onMessage({ type: 'system', subtype: 'init', session_id: this.threadId, model: this.opts.model } as CliMessage)
@@ -289,10 +294,11 @@ export class CodexSession {
         break
       }
       case 'turn/started': {
+        this.pendingStartId = 0
         this.currentTurnId = (params.turn as { id?: string })?.id
         this.turnStartOutputTokens = Number(this.totalUsage?.outputTokens) || 0
-        this.interruptRequested = false
         this.setRunState('running')
+        if (this.interruptRequested && this.currentTurnId) this.requestTurnInterrupt(this.currentTurnId)
         break
       }
       case 'turn/completed': {
@@ -303,8 +309,10 @@ export class CodexSession {
           ? afterTotal - beforeTotal
           : Number(this.lastUsage?.outputTokens) || 0
         this.turnStartOutputTokens = undefined
+        this.pendingStartId = 0
         this.currentTurnId = undefined
         this.interruptRequested = false
+        this.interruptSentForTurnId = undefined
         this.setRunState('idle')
         this.resetOutputBufs()
         this.emit(turnCompletedMsg(this.threadId!, turn, { ...(this.lastUsage ?? {}), outputTokens: turnOutputTokens }))
@@ -387,9 +395,11 @@ export class CodexSession {
           break
         }
         const failedTurnId = this.currentTurnId
+        this.pendingStartId = 0
         this.currentTurnId = undefined
         this.turnStartOutputTokens = undefined
         this.interruptRequested = false
+        this.interruptSentForTurnId = undefined
         this.emit({
           type: 'result',
           subtype: 'error',
@@ -441,6 +451,17 @@ export class CodexSession {
     this.cb.onApprovalRequest({ requestId, toolName, input, toolUseId: String(params.itemId ?? '') })
   }
 
+  private enqueueInput(input: unknown[]): void {
+    const threadId = this.threadId
+    if (!threadId) return
+    void this.rpcRequest('thread/queue/add', { threadId, input, clientUserMessageId: crypto.randomUUID() })
+      .then(() => {
+        if (this.exited || this.busy) return
+        void this.rpcRequest('thread/queue/start', { threadId }, 5000).catch(() => {})
+      })
+      .catch((e) => this.emitError(`排队失败: ${errorMessage(e)}`))
+  }
+
   sendUserText(text: string, sendMode?: 'steer' | 'queue', images?: Array<{ name: string; mediaType: string; dataBase64: string }>): void {
     if (!this.threadId) throw new Error('线程未启动')
     this.activityAt = Date.now()
@@ -448,28 +469,117 @@ export class CodexSession {
     const input = [...imageInputs, ...(text.trim() ? [{ type: 'text', text }] : [])]
     if (input.length === 0) return
     if (sendMode === 'queue') {
-      void this.rpcRequest('thread/queue/add', { threadId: this.threadId, input, clientUserMessageId: crypto.randomUUID() })
-        .catch((e) => this.emitError(`排队失败: ${errorMessage(e)}`))
+      if (!this.busy) this.startTurn(input)
+      else this.enqueueInput(input)
       return
     }
     if (sendMode === 'steer' && this.currentTurnId) {
       const turnId = this.currentTurnId
       void this.rpcRequest('turn/steer', { threadId: this.threadId, input, expectedTurnId: turnId })
-        .catch(() => this.startTurn(input))
+        .catch(() => {
+          if (this.exited) return
+          if (this.busy) this.enqueueInput(input)
+          else this.startTurn(input)
+        })
       return
     }
     this.startTurn(input)
   }
 
   private startTurn(input: unknown[]): void {
+    const threadId = this.threadId
+    if (!threadId) return
+    const startId = ++this.nextStartId
+    this.pendingStartId = startId
+    this.activityAt = Date.now()
+    if (this.approvals.size === 0) this.setRunState('running')
     void this.rpcRequest('turn/start', {
-      threadId: this.threadId,
+      threadId,
       input,
       ...this.turnOverrides,
     })
+      .then((res) => {
+        if (this.exited || this.pendingStartId !== startId) return
+        const turn = (res as { turn?: { id?: string } } | null)?.turn
+        const id = typeof turn?.id === 'string' && turn.id ? turn.id : undefined
+        if (id && !this.currentTurnId) {
+          this.currentTurnId = id
+          this.cb.onStatusChange?.()
+        }
+        if (this.interruptRequested && this.currentTurnId) this.requestTurnInterrupt(this.currentTurnId)
+      })
       .catch((e) => {
+        if (this.exited || this.pendingStartId !== startId) return
+        this.pendingStartId = 0
         this.emitError(`发送失败: ${errorMessage(e)}`)
-        this.setRunState('idle')
+        if (!this.currentTurnId) this.setRunState('idle')
+      })
+  }
+
+  private applyPermissionMode(mode?: string): void {
+    const perm = mapPermissionMode(mode)
+    this.turnOverrides.approvalPolicy = perm.approvalPolicy
+    this.turnOverrides.sandboxPolicy = perm.sandbox ? sandboxPolicyOf(perm.sandbox) : undefined
+  }
+
+  private requestTurnInterrupt(turnId: string): void {
+    const threadId = this.threadId
+    if (!threadId || this.exited) return
+    if (this.interruptSentForTurnId === turnId) return
+    this.interruptSentForTurnId = turnId
+    void this.rpcRequest('turn/interrupt', { threadId, turnId }, 5000).catch((e) => {
+      if (this.exited) return
+      if (this.interruptSentForTurnId === turnId) this.interruptSentForTurnId = undefined
+      if (this.currentTurnId === turnId || !this.currentTurnId) {
+        this.emit({ type: 'system', subtype: 'status', text: `⚠ 中断请求失败: ${errorMessage(e)}（等待强制停止）` })
+      }
+    })
+  }
+
+  private async resolveActiveTurnId(threadId: string): Promise<string | undefined> {
+    const res = (await this.rpcRequest('thread/turns/list', { threadId, limit: 5 }, 4000)) as {
+      data?: Array<{ id?: string; status?: string }>
+    }
+    const active = (res?.data ?? []).find((turn) => turn?.status === 'inProgress')
+    return typeof active?.id === 'string' && active.id ? active.id : undefined
+  }
+
+  private interruptActiveTurn(): void {
+    const threadId = this.threadId
+    if (!threadId) return
+    if (this.currentTurnId) {
+      this.requestTurnInterrupt(this.currentTurnId)
+      return
+    }
+    if (this.pendingStartId) return
+    void this.resolveActiveTurnId(threadId)
+      .then((turnId) => {
+        if (this.exited) return
+        if (turnId) {
+          this.currentTurnId = turnId
+          this.cb.onStatusChange?.()
+          this.requestTurnInterrupt(turnId)
+          return
+        }
+        this.pendingStartId = 0
+        this.interruptRequested = false
+        this.interruptSentForTurnId = undefined
+        if (this.busy) {
+          this.emit({
+            type: 'result',
+            subtype: 'error_during_execution',
+            is_error: true,
+            result: '已中断当前生成',
+            session_id: threadId,
+          })
+          this.setRunState('idle')
+        } else {
+          this.cb.onStatusChange?.()
+        }
+      })
+      .catch((e) => {
+        if (this.exited) return
+        this.emit({ type: 'system', subtype: 'status', text: `⚠ 无法确认当前回合: ${errorMessage(e)}（等待强制停止）` })
       })
   }
 
@@ -477,16 +587,11 @@ export class CodexSession {
     const reqId = `cx-ctl-${Date.now().toString(36)}`
     switch (subtype) {
       case 'interrupt': {
+        if (!this.busy && !this.currentTurnId) break
         this.interruptRequested = true
         this.activityAt = Date.now()
         this.cb.onStatusChange?.()
-        if (this.threadId && this.currentTurnId) {
-          void this.rpcRequest('turn/interrupt', { threadId: this.threadId, turnId: this.currentTurnId }).catch((e) => {
-            this.interruptRequested = false
-            this.cb.onStatusChange?.()
-            this.emit({ type: 'system', subtype: 'status', text: `⚠ 中断失败: ${errorMessage(e)}` })
-          })
-        }
+        this.interruptActiveTurn()
         break
       }
       case 'set_model': {
@@ -494,9 +599,8 @@ export class CodexSession {
         break
       }
       case 'set_permission_mode': {
-        const perm = mapPermissionMode(extra.mode as string | undefined)
-        this.turnOverrides.approvalPolicy = perm.approvalPolicy
-        this.turnOverrides.sandboxPolicy = perm.sandbox ? sandboxPolicyOf(perm.sandbox) : undefined
+        this.applyPermissionMode(extra.mode as string | undefined)
+        this.cb.onStatusChange?.()
         break
       }
       case 'compact': {
@@ -553,16 +657,26 @@ export class CodexSession {
     if (this.lastSelfRename?.name === name) this.lastSelfRename = undefined
   }
 
-  dispose(): void {
+  dispose(opts: { skipBackendCleanup?: boolean } = {}): void {
     if (this.exited) return
+    const snapshot = {
+      threadId: this.threadId,
+      turnId: this.currentTurnId,
+      wasBusy: this.busy,
+      mode: this.mode,
+    }
     this.discardAllowTools()
     this.resetOutputBufs()
     this.exited = true
     this.interruptRequested = false
+    this.interruptSentForTurnId = undefined
+    this.pendingStartId = 0
     this.busyStartedAt = undefined
     if (this.threadId) {
-      void this.rpcRequest('thread/unsubscribe', { threadId: this.threadId }).catch(() => {})
       this.runtime.unregisterThread(this.threadId, this)
+    }
+    if (snapshot.threadId && !opts.skipBackendCleanup) {
+      this.runtime.cleanupDisposedThread(snapshot)
     }
     this.cb.onExit(-1)
   }
@@ -573,6 +687,8 @@ export class CodexSession {
     this.discardAllowTools()
     this.resetOutputBufs()
     this.interruptRequested = false
+    this.interruptSentForTurnId = undefined
+    this.pendingStartId = 0
     this.busyStartedAt = undefined
     this.setRunState('idle')
     this.cb.onExit(1)
@@ -757,6 +873,56 @@ export class CodexRuntime {
     return this.sessions.get(key)
   }
 
+  private async hardReset(mode: ConnectionMode): Promise<void> {
+    const rpc = this.rpcByMode.get(mode)
+    if (rpc) {
+      try {
+        rpc.kill()
+      } catch {}
+    }
+    if (mode === 'desktop') {
+      try {
+        killCodexDesktopServer()
+      } catch {}
+    }
+  }
+
+  cleanupDisposedThread(snapshot: { threadId: string; turnId?: string; wasBusy: boolean; mode: ConnectionMode }): void {
+    if (!this.peekRpc(snapshot.mode)) return
+    void (async () => {
+      let interruptOk = true
+      if (snapshot.wasBusy) {
+        try {
+          let turnId = snapshot.turnId
+          if (!turnId) {
+            const res = (await this.rpcRequest('thread/turns/list', { threadId: snapshot.threadId, limit: 5 }, 3000, snapshot.mode)) as {
+              data?: Array<{ id?: string; status?: string }>
+            }
+            const active = (res?.data ?? []).find((turn) => turn?.status === 'inProgress')
+            turnId = typeof active?.id === 'string' && active.id ? active.id : undefined
+          }
+          if (turnId) {
+            await this.rpcRequest('turn/interrupt', { threadId: snapshot.threadId, turnId }, 3000, snapshot.mode)
+          }
+        } catch (e) {
+          if (e instanceof RpcError) {
+            log(`[codex] 结束会话时回合已不在运行: ${e.message}`)
+          } else {
+            interruptOk = false
+            warn('[codex] 结束会话时中断回合失败:', errorMessage(e))
+          }
+        }
+      }
+      if (!interruptOk) {
+        await this.hardReset(snapshot.mode)
+        return
+      }
+      try {
+        await this.rpcRequest('thread/unsubscribe', { threadId: snapshot.threadId }, 3000, snapshot.mode)
+      } catch {}
+    })()
+  }
+
   dispose(key: string): void {
     const s = this.sessions.get(key)
     if (!s) return
@@ -774,10 +940,10 @@ export class CodexRuntime {
   }
 
   disposeAll(): void {
-    for (const s of [...this.sessions.values()]) s.dispose()
+    this.plannedShutdown = true
+    for (const s of [...this.sessions.values()]) s.dispose({ skipBackendCleanup: true })
     this.sessions.clear()
     try {
-      this.plannedShutdown = true
       for (const rpc of this.rpcByMode.values()) rpc.kill()
     } catch {}
     this.rpcByMode.clear()
