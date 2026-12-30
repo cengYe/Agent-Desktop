@@ -129,6 +129,20 @@ export function resolveStatus(session, live = {}) {
   return { key: 'offline', label: '离线' }
 }
 
+export function resolveLiveness(session, live = {}) {
+  const managed = session?.managed || {}
+  const pending = live.pendingApprovalIds ?? managed.pendingApprovalIds ?? []
+  const waiting = pending.length > 0 || live.waiting === true || managed.waiting === true
+  const busy = live.busy != null ? live.busy === true : (managed.busy === true || session?.status === 'busy')
+  const spawned = live.spawned != null ? live.spawned === true : managed.spawned === true
+  const externalLive = Boolean(session?.live)
+  const alive = waiting || busy || spawned || externalLive
+  if (!alive) return { alive: false, key: 'offline', label: '未运行，发送消息后启动' }
+  if (waiting) return { alive: true, key: 'waiting', label: live.tailing ? '外部会话等待审批' : '等待审批' }
+  if (busy) return { alive: true, key: 'busy', label: live.tailing ? '外部会话执行中' : '执行中' }
+  return { alive: true, key: 'alive', label: externalLive && !spawned ? '外部 CLI 在线' : '进程在线 · 空闲' }
+}
+
 export function statusDescription(session, live = {}, wsConnected = false) {
   if (!session) return { key: 'offline', label: '未选择' }
   if (!wsConnected) return { key: 'offline', label: '连接中' }

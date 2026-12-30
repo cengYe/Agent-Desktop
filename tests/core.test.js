@@ -13,6 +13,7 @@ import {
   ingestHistoryPage,
   normalizeToolCommand,
   renderMarkdown,
+  resolveLiveness,
   resolveStatus,
   summarizeTool,
   statusDescription,
@@ -195,6 +196,37 @@ describe('session grouping and approvals', () => {
     expect(resolveStatus({ backend: 'claude' }, { busy: true })).toEqual({ key: 'busy', label: '执行中' })
     expect(resolveStatus({ backend: 'claude' }, { waiting: true })).toEqual({ key: 'waiting', label: '等待审批' })
     expect(statusDescription({ backend: 'claude' }, { busy: true }, true)).toEqual({ key: 'busy', label: '执行中' })
+  })
+
+  test('reports session liveness from live process state instead of default idle snapshots', () => {
+    const offline = { backend: 'claude', status: 'offline', managed: { spawned: false, busy: false, waiting: false, sessionState: 'idle' } }
+    expect(resolveLiveness(offline, {})).toEqual({ alive: false, key: 'offline', label: '未运行，发送消息后启动' })
+    expect(resolveLiveness({ backend: 'claude', managed: { spawned: true, sessionState: 'idle' } }, {})).toEqual({
+      alive: true,
+      key: 'alive',
+      label: '进程在线 · 空闲',
+    })
+    expect(resolveLiveness({ backend: 'claude', status: 'offline', live: { pid: 123 } }, {})).toEqual({
+      alive: true,
+      key: 'alive',
+      label: '外部 CLI 在线',
+    })
+    expect(resolveLiveness({ backend: 'claude' }, { busy: true, spawned: true })).toEqual({ alive: true, key: 'busy', label: '执行中' })
+    expect(resolveLiveness({ backend: 'claude' }, { waiting: true, spawned: true })).toEqual({
+      alive: true,
+      key: 'waiting',
+      label: '等待审批',
+    })
+    expect(resolveLiveness({ backend: 'claude', live: { pid: 1 } }, { busy: false, spawned: false })).toEqual({
+      alive: true,
+      key: 'alive',
+      label: '外部 CLI 在线',
+    })
+    expect(resolveLiveness({ backend: 'claude', status: 'busy', managed: { spawned: true } }, { busy: false, spawned: true })).toEqual({
+      alive: true,
+      key: 'alive',
+      label: '进程在线 · 空闲',
+    })
   })
 
   test('groups sessions into today, yesterday, week and older buckets', () => {

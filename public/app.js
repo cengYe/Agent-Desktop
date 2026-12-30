@@ -30,6 +30,7 @@ import {
   normalizeHistoryMessage,
   projectName,
   renderMarkdown,
+  resolveLiveness,
   resolveStatus,
   sessionInitial,
   sessionMatches,
@@ -489,8 +490,12 @@ function applySessionEnded(reason) {
   state.liveNotice = null
   state.approvals = []
   state.live = { ...state.live, spawned: false, busy: false, waiting: false, sessionState: 'idle', interrupting: false, pendingApprovalIds: [] }
-  if (state.activeSession?.managed) {
-    state.activeSession = { ...state.activeSession, managed: { ...state.activeSession.managed, spawned: false, busy: false, waiting: false } }
+  if (state.activeSession) {
+    state.activeSession = {
+      ...state.activeSession,
+      live: undefined,
+      managed: { ...(state.activeSession.managed || {}), spawned: false, busy: false, waiting: false },
+    }
   }
   state.runOutcome = { kind: 'ended', at: Date.now(), message: idleTimeout ? '空闲超时，已自动回收进程' : '对话记录已保留' }
   if (state.draft) commitDraft()
@@ -1186,13 +1191,14 @@ function renderSessionList() {
     desired.push(groupNode)
     for (const session of group.items) {
       const active = session.key === state.activeKey
-      const liveForRow = active ? state.live : {}
+      const liveForRow = active && state.wsConnected ? { ...state.live, busy: isBusy() } : {}
       const status = resolveStatus(session, liveForRow)
+      const liveness = resolveLiveness(session, liveForRow)
       let node = existingSessions.get(session.key)
       if (!node) {
-        node = buildSidebarSessionNode(session, active, status)
+        node = buildSidebarSessionNode(session, active, status, liveness)
       } else {
-        updateSidebarSessionNode(node, session, active, status)
+        updateSidebarSessionNode(node, session, active, status, liveness)
       }
       used.add(node)
       desired.push(node)
@@ -1232,7 +1238,7 @@ function renderSessionList() {
   updateSessionHighlight()
 }
 
-function buildSidebarSessionNode(session, active, status) {
+function buildSidebarSessionNode(session, active, status, liveness) {
   const li = document.createElement('li')
   li.className = 'u417-session-li'
   li.dataset.sessionItem = session.key
@@ -1240,6 +1246,7 @@ function buildSidebarSessionNode(session, active, status) {
   li.innerHTML = `<div class="u417-session-row">
     <button type="button" class="u417-session-main" data-session-select="${key}" aria-current="${active ? 'page' : 'false'}">
       <span class="u417-av" aria-hidden="true"><span class="u417-av-text"></span><i class="u417-av-dot"></i></span>
+      <span class="u417-live" role="img" aria-label=""></span>
       <span class="u417-srow u417-lb">
         <span class="u417-stitle"></span>
         <span class="u417-smeta"><span></span><i></i><span></span></span>
@@ -1249,11 +1256,11 @@ function buildSidebarSessionNode(session, active, status) {
       <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.2"/><circle cx="10" cy="10" r="1.2"/><circle cx="16" cy="10" r="1.2"/></svg>
     </button>
   </div>`
-  updateSidebarSessionNode(li, session, active, status)
+  updateSidebarSessionNode(li, session, active, status, liveness)
   return li
 }
 
-function updateSidebarSessionNode(node, session, active, status) {
+function updateSidebarSessionNode(node, session, active, status, liveness) {
   const title = getSessionTitle(session)
   const statusClass = status.key === 'busy' ? 'is-busy' : status.key === 'idle' ? 'is-live' : ''
   const runningHint = status.key === 'busy' ? ' · 执行中' : status.key === 'waiting' ? ' · 待审批' : ''
@@ -1275,6 +1282,22 @@ function updateSidebarSessionNode(node, session, active, status) {
   if (dot) {
     const nextDot = `u417-av-dot${statusClass ? ` ${statusClass}` : ''}`
     if (dot.className !== nextDot) dot.className = nextDot
+  }
+  const liveEl = $('.u417-live', node)
+  if (liveEl && liveness) {
+    const liveClass = liveness.key === 'busy'
+      ? 'is-busy'
+      : liveness.key === 'waiting'
+        ? 'is-waiting'
+        : liveness.alive
+          ? 'is-alive'
+          : ''
+    const nextLive = `u417-live${liveClass ? ` ${liveClass}` : ''}`
+    if (liveEl.className !== nextLive) liveEl.className = nextLive
+    if (liveEl.dataset.live !== liveness.key) liveEl.dataset.live = liveness.key
+    const label = liveness.label || ''
+    if (liveEl.getAttribute('aria-label') !== label) liveEl.setAttribute('aria-label', label)
+    if (liveEl.getAttribute('title') !== label) liveEl.setAttribute('title', label)
   }
   const meta = $('.u417-smeta', node)
   if (meta) {
@@ -3204,6 +3227,29 @@ function handleStatusEvent(event) {
     state.interruptRequested = false
     state.liveNotice = null
   }
+  if (state.activeSession && (nextState.spawned != null || nextState.exited)) {
+    const spawned = nextState.exited ? false : nextState.spawned === true
+    const managed = state.activeSession.managed || {}
+    const nextManaged = {
+      ...managed,
+      spawned,
+      busy: spawned && nextState.busy === true,
+      waiting: spawned && nextState.waiting === true,
+    }
+    const nextLive = nextState.exited ? undefined : state.activeSession.live
+    if (
+      managed.spawned !== nextManaged.spawned
+      || managed.busy !== nextManaged.busy
+      || managed.waiting !== nextManaged.waiting
+      || state.activeSession.live !== nextLive
+    ) {
+      state.activeSession = {
+        ...state.activeSession,
+        ...(nextState.exited ? { live: undefined } : {}),
+        managed: nextManaged,
+      }
+    }
+  }
   if (nextState.sessionState === 'idle' && !nextState.busy && !nextState.waiting) {
     state.localBusy = false
     state.localBusySince = 0
@@ -3490,8 +3536,9 @@ function historyUrl(session, { before = null, limit = 300 } = {}) {
 
 async function loadHistory({ before = null, limit = 300 } = {}) {
   const session = state.activeSession
+  const sessionKey = session?.key
   const epoch = state.historyEpoch
-  if (!session) return
+  if (!session || !sessionKey) return
   const url = historyUrl(session, { before, limit })
   if (!url) {
     state.loadingHistory = false
@@ -3516,8 +3563,8 @@ async function loadHistory({ before = null, limit = 300 } = {}) {
   }
 
   try {
-    const data = await api(url)
-    if (epoch !== state.historyEpoch || state.activeSession !== session) return
+    const data = await api(url, { timeoutMs: 30_000 })
+    if (epoch !== state.historyEpoch || state.activeKey !== sessionKey || state.activeSession?.key !== sessionKey) return
     const rawMessages = Array.isArray(data?.messages) ? data.messages : []
     if (before == null) {
       const accumulator = createHistoryAccumulator()
@@ -3535,7 +3582,7 @@ async function loadHistory({ before = null, limit = 300 } = {}) {
       state.loadingHistory = false
       state.historyReady = true
       renderAllMessages({ forceBottom: true, rebuild: true })
-      if (state.ws?.readyState === WebSocket.OPEN && data?.fileBytes != null && session.managed?.capabilities?.tailer !== false) {
+      if (state.ws?.readyState === WebSocket.OPEN && data?.fileBytes != null && state.activeSession?.managed?.capabilities?.tailer !== false) {
         state.ws.send(JSON.stringify({ kind: 'tail_subscribe', from: data.fileBytes }))
       }
       flushPendingEvents()
@@ -3546,6 +3593,8 @@ async function loadHistory({ before = null, limit = 300 } = {}) {
     ingestHistoryPage(state.historyAcc, rawMessages, { prepend: true })
     const prepended = state.historyAcc.messages.slice(0, Math.max(0, state.historyAcc.messages.length - previousLength))
     registerSeenMessages(prepended)
+    state.loadingHistory = false
+    state.historyReady = true
     state.historyMeta = {
       ...state.historyMeta,
       hasMore: data?.hasMore === true,
@@ -3555,12 +3604,12 @@ async function loadHistory({ before = null, limit = 300 } = {}) {
     }
     renderAllMessages({ preserveScroll: true, rebuild: true })
   } catch (error) {
-    if (epoch !== state.historyEpoch) return
+    if (epoch !== state.historyEpoch || state.activeKey !== sessionKey) return
     state.loadingHistory = false
     pushSystemMessage(`加载历史失败：${error.message || error}`, 'error')
     renderAllMessages({ forceBottom: true })
   } finally {
-    if (epoch === state.historyEpoch) {
+    if (epoch === state.historyEpoch && state.activeKey === sessionKey) {
       els.loadOlderBtn.disabled = false
       $('span', els.loadOlderBtn).textContent = '加载更早的消息'
     }
@@ -3569,11 +3618,13 @@ async function loadHistory({ before = null, limit = 300 } = {}) {
 
 async function loadOlderHistory() {
   if (state.loadingHistory || !state.historyMeta.hasMore || state.historyMeta.nextBefore == null) return
-  state.loadingHistory = true
   els.loadOlderBtn.disabled = true
   $('span', els.loadOlderBtn).textContent = '正在载入更早消息…'
+  const epoch = state.historyEpoch
+  const sessionKey = state.activeKey
+  state.loadingHistory = true
   await loadHistory({ before: state.historyMeta.nextBefore })
-  if (state.historyAcc.messages.length >= 0) state.loadingHistory = false
+  if (epoch === state.historyEpoch && state.activeKey === sessionKey) state.loadingHistory = false
 }
 
 async function reloadHistory(options = {}) {
@@ -3843,7 +3894,7 @@ async function reconcileHistoryFromServer(session) {
   if (!url) return 'stale'
   let data
   try {
-    data = await api(url)
+    data = await api(url, { timeoutMs: 30_000 })
   } catch {
     return false
   }

@@ -2833,6 +2833,52 @@ body.native-shell .connection-banner { top: 54px; }
 .u417-session-row:hover { background: color-mix(in srgb, var(--sidebar-ink) 4%, transparent); }
 .u417-session-main { padding: 0 8px; gap: 0; }
 .u417-av { display: none; }
+.u417-live {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--sidebar-ink-3);
+  opacity: 0.55;
+  transition: background-color 0.2s, box-shadow 0.2s, opacity 0.2s, color 0.2s;
+}
+.u417-live::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  opacity: 0;
+  pointer-events: none;
+}
+.u417-live.is-alive {
+  color: var(--mint);
+  background: var(--mint);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mint) 16%, transparent);
+  opacity: 1;
+}
+.u417-live.is-alive::after { animation: desk-live-ripple 2.4s ease-out infinite; }
+.u417-live.is-busy {
+  color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+  opacity: 1;
+}
+.u417-live.is-busy::after { animation: desk-live-ripple 1.15s ease-out infinite; }
+.u417-live.is-waiting {
+  color: var(--warn);
+  background: var(--warn);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 18%, transparent);
+  opacity: 1;
+}
+.u417-live.is-waiting::after { animation: desk-live-ripple 0.85s ease-out infinite; }
+@keyframes desk-live-ripple {
+  0% { transform: scale(1); opacity: 0.55; }
+  75%, 100% { transform: scale(2.6); opacity: 0; }
+}
 .u417-srow { flex-direction: row; align-items: center; gap: 0; }
 .u417-stitle { font-size: 13px; font-weight: 500; line-height: 1.3; color: var(--sidebar-ink-2); }
 .u417-session-row[aria-current="page"] .u417-stitle,
