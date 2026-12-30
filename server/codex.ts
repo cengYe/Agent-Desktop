@@ -123,6 +123,9 @@ export class CodexSession {
   exited = false
   historyMode: string | undefined
   private runState: 'idle' | 'running' | 'requires_action' = 'idle'
+  private busyStartedAt: number | undefined
+  private activityAt: number | undefined
+  private interruptRequested = false
   private clientCount = 0
   private currentTurnId: string | undefined
   private approvals = new Map<string, { rpcId: number | string; input?: unknown; channel?: RpcChannel }>()
@@ -175,6 +178,15 @@ export class CodexSession {
   }
   get sessionState() {
     return this.exited ? 'idle' : this.runState
+  }
+  get busySince(): number | undefined {
+    return this.busy ? this.busyStartedAt : undefined
+  }
+  get lastActivityAt(): number | undefined {
+    return this.activityAt
+  }
+  get interrupting(): boolean {
+    return this.interruptRequested && this.busy
   }
   get connectedClients(): number {
     return this.clientCount
@@ -262,12 +274,14 @@ export class CodexSession {
     this.translator = new ThreadTranslator()
     this.runtime.registerThread(this.threadId!, this)
     if (this.opts.effort) this.turnOverrides.effort = this.opts.effort
+    this.activityAt = Date.now()
     this.cb.onMessage({ type: 'system', subtype: 'init', session_id: this.threadId, model: this.opts.model } as CliMessage)
     this.cb.onStatusChange?.()
   }
 
   handleNotification(method: string, params: Params): void {
     const t = this.translator
+    this.activityAt = Date.now()
     switch (method) {
       case 'thread/status/changed': {
         const st = mapThreadStatus(params.status as { type?: string } | undefined)
@@ -277,6 +291,7 @@ export class CodexSession {
       case 'turn/started': {
         this.currentTurnId = (params.turn as { id?: string })?.id
         this.turnStartOutputTokens = Number(this.totalUsage?.outputTokens) || 0
+        this.interruptRequested = false
         this.setRunState('running')
         break
       }
@@ -289,6 +304,7 @@ export class CodexSession {
           : Number(this.lastUsage?.outputTokens) || 0
         this.turnStartOutputTokens = undefined
         this.currentTurnId = undefined
+        this.interruptRequested = false
         this.setRunState('idle')
         this.resetOutputBufs()
         this.emit(turnCompletedMsg(this.threadId!, turn, { ...(this.lastUsage ?? {}), outputTokens: turnOutputTokens }))
@@ -373,6 +389,7 @@ export class CodexSession {
         const failedTurnId = this.currentTurnId
         this.currentTurnId = undefined
         this.turnStartOutputTokens = undefined
+        this.interruptRequested = false
         this.emit({
           type: 'result',
           subtype: 'error',
@@ -426,6 +443,7 @@ export class CodexSession {
 
   sendUserText(text: string, sendMode?: 'steer' | 'queue', images?: Array<{ name: string; mediaType: string; dataBase64: string }>): void {
     if (!this.threadId) throw new Error('线程未启动')
+    this.activityAt = Date.now()
     const imageInputs = (images ?? []).map((img) => ({ type: 'localImage', path: saveUpload(img) }))
     const input = [...imageInputs, ...(text.trim() ? [{ type: 'text', text }] : [])]
     if (input.length === 0) return
@@ -449,15 +467,25 @@ export class CodexSession {
       input,
       ...this.turnOverrides,
     })
-      .catch((e) => this.emitError(`发送失败: ${errorMessage(e)}`))
+      .catch((e) => {
+        this.emitError(`发送失败: ${errorMessage(e)}`)
+        this.setRunState('idle')
+      })
   }
 
   sendControl(subtype: string, extra: Record<string, unknown> = {}): string {
     const reqId = `cx-ctl-${Date.now().toString(36)}`
     switch (subtype) {
       case 'interrupt': {
+        this.interruptRequested = true
+        this.activityAt = Date.now()
+        this.cb.onStatusChange?.()
         if (this.threadId && this.currentTurnId) {
-          void this.rpcRequest('turn/interrupt', { threadId: this.threadId, turnId: this.currentTurnId }).catch(() => {})
+          void this.rpcRequest('turn/interrupt', { threadId: this.threadId, turnId: this.currentTurnId }).catch((e) => {
+            this.interruptRequested = false
+            this.cb.onStatusChange?.()
+            this.emit({ type: 'system', subtype: 'status', text: `⚠ 中断失败: ${errorMessage(e)}` })
+          })
         }
         break
       }
@@ -530,6 +558,8 @@ export class CodexSession {
     this.discardAllowTools()
     this.resetOutputBufs()
     this.exited = true
+    this.interruptRequested = false
+    this.busyStartedAt = undefined
     if (this.threadId) {
       void this.rpcRequest('thread/unsubscribe', { threadId: this.threadId }).catch(() => {})
       this.runtime.unregisterThread(this.threadId, this)
@@ -542,6 +572,8 @@ export class CodexSession {
     this.exited = true
     this.discardAllowTools()
     this.resetOutputBufs()
+    this.interruptRequested = false
+    this.busyStartedAt = undefined
     this.setRunState('idle')
     this.cb.onExit(1)
   }
@@ -596,6 +628,12 @@ export class CodexSession {
   private setRunState(st: 'idle' | 'running' | 'requires_action'): void {
     if (this.runState === st) return
     this.runState = st
+    if (st === 'idle') {
+      this.busyStartedAt = undefined
+      this.interruptRequested = false
+    } else if (!this.busyStartedAt) {
+      this.busyStartedAt = Date.now()
+    }
     this.emit({ type: 'system', subtype: 'session_state_changed', state: st })
     this.cb.onStatusChange?.()
   }

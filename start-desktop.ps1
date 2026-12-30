@@ -83,7 +83,7 @@ if (-not (Test-AgentDesktop)) {
   Set-Content -LiteralPath $pidFile -Value $serverPid -Encoding ascii
 
   $ready = $false
-  for ($i = 0; $i -lt 60; $i++) {
+  for ($i = 0; $i -lt 200; $i++) {
     Start-Sleep -Milliseconds 300
     if (Test-AgentDesktop) {
       $ready = $true

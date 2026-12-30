@@ -36,6 +36,7 @@ import { resolveUpload } from './uploads'
 import {
   hydratedContextOf,
   listClaudeSessions,
+  liveSessionCwd,
   liveSessionInfo,
   readClaudeHistory,
   sessionMetaOf,
@@ -67,6 +68,7 @@ export interface Hub {
   tailStatusAt?: number
   transition?: 'rekey'
   cleanupTimer?: ReturnType<typeof setTimeout>
+  forceInterruptTimer?: ReturnType<typeof setTimeout>
 }
 
 const hubs = new Map<string, Hub>()
@@ -99,8 +101,7 @@ function parseClaudeKey(key: string): { cwd: string; resumeSessionId?: string; f
     if (parts[0] === 's' && parts.length === 3) {
       const ek = splitClaudeKey(key)
       if (!ek) return null
-      const cwd = sessionMetaOf(ek.slug, ek.sessionId)?.cwd
-        ?? listClaudeSessions().find((s) => s.slug === ek.slug && s.sessionId === ek.sessionId)?.cwd
+      const cwd = sessionMetaOf(ek.slug, ek.sessionId)?.cwd ?? liveSessionCwd(ek.sessionId)
       if (!cwd) return null
       return { cwd, resumeSessionId: ek.sessionId, slug: ek.slug }
     }
@@ -218,9 +219,15 @@ function pushCliRing(hub: Hub, payload: { msg?: CliMessage; [k: string]: unknown
 
 function replayCliSince(hub: Hub, fromSeq: number, send: (payload: unknown) => void): boolean {
   const ring = hub.cliRing
-  if (ring.length === 0) return false
   const epochMismatch = fromSeq > hub.cliSeq
-  const gap = ring[0]!.seq > fromSeq + 1 || epochMismatch
+  if (epochMismatch) {
+    // 客户端持有的是旧 hub 实例的序号：重置基线而不是误报“断线较久”
+    send({ kind: 'replay_reset', seq: hub.cliSeq })
+    for (const e of ring) send({ ...e.payload, replay: true })
+    return false
+  }
+  if (ring.length === 0) return false
+  const gap = ring[0]!.seq > fromSeq + 1
   for (const e of ring) if (e.seq > fromSeq) send({ ...e.payload, replay: true })
   return gap
 }
@@ -258,11 +265,15 @@ function baseStatusOf(
   hub: Hub | undefined,
   waiting: boolean,
 ): SessionState {
+  const busy = (s?.busy ?? false) || waiting
   return {
     spawned: !!s && !s.exited,
-    busy: (s?.busy ?? false) || waiting,
+    busy,
     waiting,
     sessionState: s?.sessionState ?? 'idle',
+    busySince: busy ? (s?.busySince ?? null) : null,
+    lastActivityAt: s?.lastActivityAt ?? null,
+    interrupting: Boolean(s?.interrupting && busy),
     sessionId: s?.sessionId,
     clients: s?.connectedClients ?? hub?.clients.size ?? 0,
     usage: s?.tokenUsage,
@@ -401,6 +412,106 @@ function clearPendingApprovals(hub: Hub): void {
   hub.pendingApprovals.clear()
 }
 
+function endManagedSession(key: string, reason?: string): boolean {
+  const hub = hubs.get(key)
+  const backend = backendOf(key)
+  if (hub?.forceInterruptTimer) {
+    clearTimeout(hub.forceInterruptTimer)
+    hub.forceInterruptTimer = undefined
+  }
+  if (hub) clearPendingApprovals(hub)
+  const s = backend === 'claude' ? claudeProcesses.get(key) : codexRuntime.get(key)
+  const hadProcess = Boolean(s && !s.exited)
+  if (!hadProcess) {
+    if (hub) pushStatus(hub)
+    return false
+  }
+  if (backend === 'claude') claudeProcesses.dispose(key)
+  else codexRuntime.dispose(key)
+  if (hub) {
+    stopTailer(hub)
+    broadcast(hub, reason ? { kind: 'session_ended', reason } : { kind: 'session_ended' })
+    pushStatus(hub)
+  }
+  return true
+}
+
+const IDLE_DISPOSE_DEFAULT_MS = 30 * 60_000
+
+function idleDisposeThresholdMs(): number {
+  const raw = Number(process.env.AGENT_DESKTOP_IDLE_DISPOSE_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : IDLE_DISPOSE_DEFAULT_MS
+}
+
+function shouldRecycleIdleSession(
+  hub: Hub,
+  session: { exited?: boolean; busy?: boolean; interrupting?: boolean; lastActivityAt?: number },
+  now: number,
+  thresholdMs: number,
+): boolean {
+  if (session.exited || session.busy || session.interrupting) return false
+  if (hub.pendingApprovals.size > 0) return false
+  const last = session.lastActivityAt
+  return typeof last === 'number' && now - last >= thresholdMs
+}
+
+export function sweepIdleSessions(now = Date.now()): number {
+  const threshold = idleDisposeThresholdMs()
+  let ended = 0
+  for (const hub of [...hubs.values()]) {
+    const backend = backendOf(hub.key)
+    const session = backend === 'claude' ? claudeProcesses.get(hub.key) : codexRuntime.get(hub.key)
+    if (!session || !shouldRecycleIdleSession(hub, session, now, threshold)) continue
+    if (!endManagedSession(hub.key, 'idle_timeout')) continue
+    ended += 1
+    if (hub.clients.size === 0) {
+      if (hub.cleanupTimer) {
+        clearTimeout(hub.cleanupTimer)
+        hub.cleanupTimer = undefined
+      }
+      hubs.delete(hub.key)
+    }
+  }
+  return ended
+}
+
+const idleSweepTimer = setInterval(
+  () => {
+    try {
+      sweepIdleSessions()
+    } catch (e) {
+      warn('[engine] 空闲会话回收失败:', errorMessage(e))
+    }
+  },
+  Math.max(1000, Math.min(60_000, Math.floor(idleDisposeThresholdMs() / 2))),
+)
+idleSweepTimer.unref?.()
+
+const FORCE_INTERRUPT_MS = 10_000
+
+function scheduleForceInterrupt(hub: Hub, session: ClaudeSession): void {
+  if (hub.forceInterruptTimer) clearTimeout(hub.forceInterruptTimer)
+  hub.forceInterruptTimer = setTimeout(() => {
+    hub.forceInterruptTimer = undefined
+    if (claudeProcesses.get(hub.key) !== session || session.exited || !session.busy || !session.interrupting) return
+    clearPendingApprovals(hub)
+    broadcast(hub, { kind: 'cli', msg: { type: 'system', subtype: 'status', text: '⚠ Claude 进程未响应中断请求，已强制停止' } })
+    broadcast(hub, {
+      kind: 'cli',
+      msg: {
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        result: '会话进程未响应中断请求，已强制停止',
+        session_id: session.sessionId,
+      },
+    })
+    claudeProcesses.dispose(hub.key)
+    pushStatus(hub)
+  }, FORCE_INTERRUPT_MS)
+  hub.forceInterruptTimer.unref?.()
+}
+
 function deliverApproval(hub: Hub, requestId: string, decision: ApprovalDecision): void {
   const s = sessionHandle(hub)
   if (s && !s.exited) {
@@ -503,6 +614,10 @@ function sessionCallbacks(hub: Hub) {
       }
       broadcast(hub, { kind: 'cli', msg })
       if (msg.type === 'result') {
+        if (hub.forceInterruptTimer) {
+          clearTimeout(hub.forceInterruptTimer)
+          hub.forceInterruptTimer = undefined
+        }
         if (hub.goal) {
           hub.goal = undefined
           pushStatus(hub)
@@ -886,6 +1001,7 @@ function handleClientMessage(hub: Hub, raw: string, ws?: ServerWebSocket<WSData>
             broadcastError(hub, `中断失败: ${errorMessage(e)}`)
           }
           pushStatus(hub)
+          scheduleForceInterrupt(hub, s)
         }
         break
       }
@@ -1103,7 +1219,7 @@ async function listCodexRows(): Promise<SessionRow[]> {
 
 export async function listAllSessions(): Promise<SessionRow[]> {
   const [claudeResult, codexRows] = await Promise.all([
-    Promise.resolve().then(() => listClaudeSessions().map(claudeRow)),
+    listClaudeSessions().then((sessions) => sessions.map(claudeRow)),
     listCodexRows().catch(() => [] as SessionRow[]),
   ])
   return [...codexRows, ...claudeResult].sort((a, b) => b.mtime - a.mtime)
@@ -1228,7 +1344,7 @@ interface AuthProbe {
 let claudeAuthProbe: AuthProbe | undefined
 
 async function probeClaudeAuth(): Promise<string> {
-  if (claudeAuthProbe && Date.now() - claudeAuthProbe.at < 60_000) return claudeAuthProbe.state
+  if (claudeAuthProbe && Date.now() - claudeAuthProbe.at < 300_000) return claudeAuthProbe.state
   let state = 'unknown'
   try {
     const { childEnv, claudeSpawnArgv } = await import('./util')
@@ -1306,6 +1422,13 @@ export async function handleApi(req: Request, url: URL): Promise<Response | unde
     const created = createSessionKey(cwd, body.backend === 'codex' ? 'codex' : 'claude', body.mode)
     tombstones.delete(created.key)
     return json(created)
+  }
+
+  if (pathname === '/api/sessions/end' && req.method === 'POST') {
+    const body = await readJsonBody<{ key?: string }>(req)
+    if (!body.key) return json({ error: '缺少 key' }, { status: 400 })
+    const key = resolveTombstone(body.key)
+    return json({ ok: true, ended: endManagedSession(key) })
   }
 
   if (pathname === '/api/sessions/rename' && req.method === 'POST') {
@@ -1474,6 +1597,7 @@ export async function handleApi(req: Request, url: URL): Promise<Response | unde
 }
 
 export function disposeEngine(): void {
+  if (idleSweepTimer) clearInterval(idleSweepTimer)
   stopAllTailers()
   try {
     claudeProcesses.disposeAll()
@@ -1488,6 +1612,10 @@ function stopAllTailers(): void {
     try {
       hub.tailer?.stop()
     } catch {}
+    if (hub.forceInterruptTimer) {
+      clearTimeout(hub.forceInterruptTimer)
+      hub.forceInterruptTimer = undefined
+    }
   }
 }
 

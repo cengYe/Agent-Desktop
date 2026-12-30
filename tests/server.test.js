@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -7,6 +7,7 @@ const ROOT = join(import.meta.dir, '..')
 const DESK_PORT = 17581
 const BASE = `http://127.0.0.1:${DESK_PORT}`
 const TEMP = mkdtempSync(join(tmpdir(), 'desk-server-test-'))
+let claudeDir
 
 let child
 
@@ -24,7 +25,7 @@ async function waitForHealth(timeoutMs = 10_000) {
 
 beforeAll(async () => {
   const dataDir = join(TEMP, 'data')
-  const claudeDir = join(TEMP, 'claude')
+  claudeDir = join(TEMP, 'claude')
   const codexHome = join(TEMP, 'codex')
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(claudeDir, { recursive: true })
@@ -86,6 +87,38 @@ describe('embedded local engine', () => {
     expect(Array.isArray(sessions)).toBe(true)
     expect(sessions).toEqual([])
 
+    const projectsDir = join(claudeDir, 'projects')
+    const realDir = join(projectsDir, 'D--real-project')
+    const observerDir = join(projectsDir, 'C--Users-test--claude-mem-observer-sessions--61')
+    const disguisedObserverDir = join(projectsDir, 'D--misc-project')
+    mkdirSync(realDir, { recursive: true })
+    mkdirSync(observerDir, { recursive: true })
+    mkdirSync(disguisedObserverDir, { recursive: true })
+    writeFileSync(
+      join(realDir, '11111111-1111-1111-1111-111111111111.jsonl'),
+      JSON.stringify({ type: 'user', cwd: 'D:\\real-project', message: { content: 'hello real session' } }) + '\n',
+    )
+    writeFileSync(
+      join(observerDir, '22222222-2222-2222-2222-222222222222.jsonl'),
+      JSON.stringify({
+        type: 'user',
+        cwd: 'C:\\Users\\test\\.claude-mem\\observer-sessions',
+        message: { content: 'observer summary' },
+      }) + '\n',
+    )
+    writeFileSync(
+      join(disguisedObserverDir, '33333333-3333-3333-3333-333333333333.jsonl'),
+      JSON.stringify({
+        type: 'user',
+        cwd: 'C:\\Users\\test\\.claude-mem\\observer-sessions',
+        message: { content: 'observer summary 2' },
+      }) + '\n',
+    )
+    const withTranscripts = await (await fetch(`${BASE}/api/sessions`)).json()
+    expect(withTranscripts.map((s) => s.sessionId)).toEqual(['11111111-1111-1111-1111-111111111111'])
+    expect(withTranscripts[0].title).toBe('hello real session')
+    expect(withTranscripts[0].cwd).toBe('D:\\real-project')
+
     const claudeResponse = await fetch(`${BASE}/api/sessions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -124,6 +157,23 @@ describe('embedded local engine', () => {
       body: JSON.stringify({ cwd: join(TEMP, 'does-not-exist') }),
     })
     expect(bad.status).toBe(400)
+  })
+
+  test('reports ending a session that has no running managed process', async () => {
+    const missing = await fetch(`${BASE}/api/sessions/end`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(missing.status).toBe(400)
+
+    const idle = await fetch(`${BASE}/api/sessions/end`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ key: 's|D--real-project|11111111-1111-1111-1111-111111111111' }),
+    })
+    expect(idle.status).toBe(200)
+    expect(await idle.json()).toEqual({ ok: true, ended: false })
   })
 
   test('serves the desktop shell with CSP and never leaks server source', async () => {
@@ -166,5 +216,78 @@ describe('embedded local engine', () => {
     expect(result.kind).toBe('status')
     expect(result.state).toBeTruthy()
     expect(result.state.capabilities).toBeTruthy()
+  })
+
+  test('reads Claude history from a byte window with backward pagination', async () => {
+    const slug = 'D--history-test'
+    const sessionId = 'aaaaaaaa-2222-3333-4444-555555555555'
+    const dir = join(claudeDir, 'projects', slug)
+    mkdirSync(dir, { recursive: true })
+    const lines = []
+    for (let i = 1; i <= 130; i++) {
+      const content = `msg-${i}`
+      if (i % 2 === 1) {
+        lines.push(JSON.stringify({ type: 'user', message: { role: 'user', content } }))
+      } else {
+        lines.push(JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: content }] } }))
+      }
+      if (i === 40) lines.push('x'.repeat(5 * 1024 * 1024))
+    }
+    const file = join(dir, `${sessionId}.jsonl`)
+    writeFileSync(file, lines.join('\n') + '\n')
+
+    const markersOf = (messages) => messages.map((m) => m.blocks.map((b) => b.text || '').join(''))
+    const firstResponse = await fetch(`${BASE}/api/history/${slug}/${sessionId}?limit=20`)
+    expect(firstResponse.status).toBe(200)
+    const first = await firstResponse.json()
+    expect(markersOf(first.messages)).toEqual(Array.from({ length: 20 }, (_, i) => `msg-${111 + i}`))
+    expect(first.hasMore).toBe(true)
+    expect(first.fileBytes).toBe(statSync(file).size)
+    expect(typeof first.nextBefore).toBe('number')
+
+    const pages = [markersOf(first.messages)]
+    let cursor = first.nextBefore
+    for (let guard = 0; cursor != null && guard < 20; guard++) {
+      const response = await fetch(`${BASE}/api/history/${slug}/${sessionId}?limit=20&before=${cursor}`)
+      expect(response.status).toBe(200)
+      const page = await response.json()
+      pages.unshift(markersOf(page.messages))
+      cursor = page.hasMore ? page.nextBefore : undefined
+    }
+    expect(cursor).toBeUndefined()
+    expect(pages.flat()).toEqual(Array.from({ length: 130 }, (_, i) => `msg-${i + 1}`))
+
+    const missing = await (await fetch(`${BASE}/api/history/${slug}/cccccccc-2222-3333-4444-555555555555`)).json()
+    expect(missing).toEqual({ messages: [], fileBytes: 0, hasMore: false })
+  })
+
+  test('keeps rewindable flags correct across compact boundary pagination', async () => {
+    const slug = 'D--history-boundary'
+    const sessionId = 'bbbbbbbb-2222-3333-4444-555555555555'
+    const dir = join(claudeDir, 'projects', slug)
+    mkdirSync(dir, { recursive: true })
+    const entries = [
+      { type: 'user', message: { content: 'm1' } },
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'm2' }] } },
+      { type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'auto' } },
+      { type: 'user', message: { content: 'm3' } },
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'm4' }] } },
+    ]
+    writeFileSync(join(dir, `${sessionId}.jsonl`), entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
+
+    const latest = await (await fetch(`${BASE}/api/history/${slug}/${sessionId}?limit=2`)).json()
+    expect(latest.messages.map((m) => m.blocks.map((b) => b.text || '').join(''))).toEqual(['m3', 'm4'])
+    expect(latest.messages.map((m) => m.rewindable)).toEqual([true, true])
+    expect(latest.hasMore).toBe(true)
+
+    const middle = await (await fetch(`${BASE}/api/history/${slug}/${sessionId}?limit=2&before=${latest.nextBefore}`)).json()
+    expect(middle.messages.map((m) => m.blocks.map((b) => b.text || '').join(''))).toEqual(['m2', ''])
+    expect(middle.messages.map((m) => m.rewindable)).toEqual([false, false])
+    expect(middle.hasMore).toBe(true)
+
+    const oldest = await (await fetch(`${BASE}/api/history/${slug}/${sessionId}?limit=2&before=${middle.nextBefore}`)).json()
+    expect(oldest.messages.map((m) => m.blocks.map((b) => b.text || '').join(''))).toEqual(['m1'])
+    expect(oldest.messages[0].rewindable).toBe(false)
+    expect(oldest.hasMore).toBe(false)
   })
 })

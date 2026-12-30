@@ -91,6 +91,9 @@ export interface SessionState {
   pendingApprovalIds: string[]
   activeTaskCount?: number
   activeTasks?: unknown[]
+  busySince?: number | null
+  lastActivityAt?: number | null
+  interrupting?: boolean
   slashCommands?: Array<{ name: string; description?: string }>
   model?: string
   tailing?: boolean

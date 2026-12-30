@@ -18,6 +18,7 @@ import {
   dayLabel,
   escapeHtml,
   filterSessions,
+  findPendingLocalEchoIndex,
   formatClock,
   formatRelativeTime,
   formatTokens,
@@ -36,6 +37,7 @@ import {
   summarizeTool,
   toolDisplayName,
   updateToolResult,
+  userMessageComparable,
   userTextOf,
   EFFORT_LABELS,
   MODEL_LABELS,
@@ -116,6 +118,7 @@ const els = {
   composerSendHint: $('#composerSendHint'),
   sendBtn: $('#sendBtn'),
   composerLive: $('#composerLive'),
+  runStatus: $('#runStatus'),
   composerFootnote: $('#composerFootnote'),
   sendModeHint: $('#sendModeHint'),
   inspectorTabs: $('.inspector-tabs'),
@@ -214,6 +217,13 @@ const state = {
   effort: null,
   selectedModel: null,
   localBusy: false,
+  localBusySince: 0,
+  lastActivityAt: 0,
+  runOutcome: null,
+  interruptRequested: false,
+  interruptRequestedAt: 0,
+  liveNotice: null,
+  turnSyncTimer: 0,
   historyAcc: createHistoryAccumulator(),
   historyMeta: { hasMore: false, nextBefore: null, fileBytes: null, count: 0, loadedCount: 0 },
   historyEpoch: 0,
@@ -321,6 +331,191 @@ function isBusy() {
   if (state.localBusy) return true
   const status = resolveStatus(state.activeSession, state.live)
   return status.key === 'busy' || status.key === 'waiting'
+}
+
+function formatIdleSpan(ms) {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  if (seconds < 60) return `${seconds} 秒`
+  return formatElapsed(ms)
+}
+
+function currentStageLabel() {
+  if (state.approvals.length > 0 || state.live.waiting) return '等待审批'
+  const draft = state.draft
+  if (draft?.blocks?.length) {
+    const last = [...draft.blocks].sort((a, b) => a.idx - b.idx).at(-1)
+    if (last.kind === 'thinking') return '思考中'
+    if (last.kind === 'tool') return `运行工具 ${toolDisplayName(last.name || '工具')}`
+    if (last.kind === 'text') return '正在输出'
+  }
+  const messages = state.historyAcc.messages
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+    if (message.role === 'user') break
+    if (message.role !== 'assistant') continue
+    const blocks = message.blocks || []
+    for (let j = blocks.length - 1; j >= 0; j -= 1) {
+      const block = blocks[j]
+      if (block.kind === 'tool' && block.pending !== false && block.resultText == null) {
+        const name = block.name || '工具'
+        const summary = summarizeTool(name, block.input)
+        return summary ? `运行工具 ${toolDisplayName(name)} ${summary}` : `运行工具 ${toolDisplayName(name)}`
+      }
+    }
+  }
+  return '等待模型响应'
+}
+
+function scheduleTurnSync(delay = 800) {
+  if (state.turnSyncTimer) clearTimeout(state.turnSyncTimer)
+  const epoch = state.socketEpoch
+  const sessionKey = state.activeKey
+  state.turnSyncTimer = setTimeout(() => {
+    state.turnSyncTimer = 0
+    if (epoch !== state.socketEpoch || state.activeKey !== sessionKey || !state.activeSession) return
+    if (isBusy() || state.loadingHistory) return
+    const session = state.activeSession
+    if (!session.sessionId || session.sessionId === 'new' || session.dirExists === false) return
+    const messages = state.historyAcc.messages
+    let lastUser = -1
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'user') {
+        lastUser = i
+        break
+      }
+    }
+    if (lastUser < 0) return
+    const hasReply = messages.slice(lastUser + 1).some((message) => message.role === 'assistant' || (message.role === 'system' && message.systemKind === 'error'))
+    if (!hasReply) void reloadHistory({ toastMessage: '本轮已结束，正在同步最新结果…' })
+  }, delay)
+}
+
+function renderRunStatus() {
+  const el = els.runStatus
+  if (!el) return
+  const session = state.activeSession
+  const busy = Boolean(session) && isBusy()
+  let text = ''
+  let stateKey = ''
+  if (busy) {
+    const serverSince = Number(state.live.busySince) || 0
+    const localSince = Number(state.localBusySince) || 0
+    const started = serverSince && localSince ? Math.min(serverSince, localSince) : (serverSince || localSince || Date.now())
+    const elapsed = formatElapsed(Date.now() - started)
+    const activityAt = Math.max(Number(state.live.lastActivityAt) || 0, Number(state.lastActivityAt) || 0, started)
+    const idleMs = Math.max(0, Date.now() - activityAt)
+    const interrupting = Boolean(state.live.interrupting || state.interruptRequested)
+    const notice = state.liveNotice?.text ? String(state.liveNotice.text) : ''
+    if (interrupting) {
+      const askedAt = Number(state.interruptRequestedAt) || activityAt
+      stateKey = 'interrupting'
+      text = `正在中断… 已请求 ${formatElapsed(Date.now() - askedAt)} · 已用 ${elapsed}`
+      if (notice) text += ` · ${notice}`
+    } else if (idleMs >= 120_000) {
+      stateKey = 'stalled'
+      text = `${notice ? `${notice} · ` : ''}执行中 · 已用 ${elapsed} · 已 ${formatIdleSpan(idleMs)}无新输出，可能卡住，可点击停止后重发 · 当前：${currentStageLabel()}`
+    } else if (notice) {
+      stateKey = 'stalled'
+      text = `${notice} · 已用 ${elapsed} · 当前：${currentStageLabel()}`
+    } else if (idleMs >= 20_000) {
+      stateKey = 'busy'
+      text = `执行中 · 已用 ${elapsed} · 当前：${currentStageLabel()}（已 ${formatIdleSpan(idleMs)}无新输出）`
+    } else {
+      stateKey = 'busy'
+      text = `执行中 · 已用 ${elapsed} · 当前：${currentStageLabel()}`
+    }
+  } else if (state.runOutcome && session) {
+    const outcome = state.runOutcome
+    if (outcome.kind === 'ended') {
+      stateKey = 'interrupted'
+      text = outcome.message ? `会话已结束 · ${outcome.message}` : '会话已结束 · 对话记录已保留'
+    } else if (outcome.kind === 'interrupted') {
+      stateKey = 'interrupted'
+      text = outcome.message ? `本轮已中断：${outcome.message}` : '本轮已中断'
+    } else if (outcome.kind === 'error') {
+      stateKey = 'error'
+      text = outcome.message ? `本轮执行出错：${outcome.message}` : '本轮执行出错'
+    } else {
+      stateKey = 'completed'
+      text = '本轮已完成'
+    }
+    if (outcome.at && outcome.kind !== 'ended') text += ` · ${formatMessageTimestamp(outcome.at)}`
+  } else if (session && Boolean(state.live.spawned || session.managed?.spawned)) {
+    stateKey = 'completed'
+    text = '会话空闲 · 进程在线'
+  }
+  const spawned = Boolean(session && (state.live.spawned || session.managed?.spawned))
+  const canEnd = Boolean(session && spawned && !busy && state.wsConnected)
+  el.hidden = !text && !canEnd
+  if (text || canEnd) el.dataset.state = stateKey || 'completed'
+  else delete el.dataset.state
+  el.replaceChildren()
+  if (text) {
+    const span = document.createElement('span')
+    span.className = 'run-status-text'
+    span.textContent = text
+    el.appendChild(span)
+  }
+  if (canEnd) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'run-status-end'
+    button.textContent = '结束会话'
+    button.title = '结束当前会话进程，保留对话记录；之后发送新消息会重新启动 CLI 继续此会话'
+    button.addEventListener('click', () => void requestEndSession(session))
+    el.appendChild(button)
+  }
+  if (els.composerLive) els.composerLive.textContent = text
+}
+
+function applySessionEnded(reason) {
+  const idleTimeout = reason === 'idle_timeout'
+  state.localBusy = false
+  state.localBusySince = 0
+  state.interruptRequested = false
+  state.interruptRequestedAt = 0
+  state.liveNotice = null
+  state.approvals = []
+  state.live = { ...state.live, spawned: false, busy: false, waiting: false, sessionState: 'idle', interrupting: false, pendingApprovalIds: [] }
+  if (state.activeSession?.managed) {
+    state.activeSession = { ...state.activeSession, managed: { ...state.activeSession.managed, spawned: false, busy: false, waiting: false } }
+  }
+  state.runOutcome = { kind: 'ended', at: Date.now(), message: idleTimeout ? '空闲超时，已自动回收进程' : '对话记录已保留' }
+  if (state.draft) commitDraft()
+  pushSystemMessage(
+    idleTimeout
+      ? '会话空闲超时，已自动结束进程以释放资源；对话记录已保留，发送新消息会自动恢复会话'
+      : '会话已结束，对话记录已保留；发送新消息会重新启动 CLI 继续此会话',
+    'info',
+  )
+  renderAllMessages({ forceBottom: true })
+  renderHeader()
+  updateComposerState()
+  renderInspector()
+  renderSessionList()
+  renderRunStatus()
+  scheduleSessionsRefresh(250)
+}
+
+async function requestEndSession(session = state.activeSession) {
+  const target = typeof session === 'string' ? getSessionByKey(session) : session
+  if (!target) return
+  try {
+    const result = await api('/api/sessions/end', { method: 'POST', body: { key: target.key } })
+    if (!result?.ended) {
+      showToast('当前会话没有运行中的进程', { duration: 2200 })
+      return
+    }
+    if (target.key === state.activeKey) {
+      if (!state.wsConnected) applySessionEnded()
+    } else {
+      void refreshSessions({ silent: true })
+    }
+    scheduleSessionsRefresh(250)
+    showToast('会话已结束，对话记录已保留', { duration: 2200 })
+  } catch (error) {
+    showToast(error.message || '结束会话失败', { type: 'error' })
+  }
 }
 
 function sessionCanInteract(session = state.activeSession) {
@@ -1037,7 +1232,7 @@ function buildSidebarSessionNode(session, active, status) {
 function updateSidebarSessionNode(node, session, active, status) {
   const title = getSessionTitle(session)
   const statusClass = status.key === 'busy' ? 'is-busy' : status.key === 'idle' ? 'is-live' : ''
-  const runningHint = status.key === 'busy' ? ' · 工作中' : status.key === 'waiting' ? ' · 待审批' : ''
+  const runningHint = status.key === 'busy' ? ' · 执行中' : status.key === 'waiting' ? ' · 待审批' : ''
   const row = $('.u417-session-row', node)
   if (row) {
     if (active) row.setAttribute('aria-current', 'page')
@@ -1096,8 +1291,24 @@ function renderHeader() {
   els.branchSep.hidden = !branch
   if (branch) els.sessionBranch.textContent = branch
   const status = statusDescription(session, state.live, state.wsConnected)
-  els.sessionStatusPill.dataset.state = status.key
-  $('span', els.sessionStatusPill).textContent = status.label
+  let pillKey = status.key
+  let pillLabel = status.label
+  if (!isBusy() && state.wsConnected && state.runOutcome && (status.key === 'idle' || status.key === 'offline')) {
+    if (state.runOutcome.kind === 'ended') {
+      pillKey = 'interrupted'
+      pillLabel = '已结束'
+    } else if (state.runOutcome.kind === 'interrupted') {
+      pillKey = 'interrupted'
+      pillLabel = '已中断'
+    } else if (state.runOutcome.kind === 'error') {
+      pillKey = 'error'
+      pillLabel = '执行出错'
+    } else if (state.runOutcome.kind === 'completed' && status.key === 'idle') {
+      pillLabel = session.backend === 'codex' ? 'Codex 已完成' : 'Claude 已完成'
+    }
+  }
+  els.sessionStatusPill.dataset.state = pillKey
+  $('span', els.sessionStatusPill).textContent = pillLabel
 }
 
 function updateEmptyState() {
@@ -1258,7 +1469,7 @@ function updateComposerState() {
     els.promptInput.placeholder = '工作目录不存在，无法发送消息'
     els.sendModeHint.textContent = '请新建有效目录会话'
   } else if (busy) {
-    els.promptInput.placeholder = '生成中，可继续输入并回车排队；留空按 Enter 或点击方块停止…'
+    els.promptInput.placeholder = '执行中，可继续输入并回车排队；留空按 Enter 或点击方块停止…'
     els.sendModeHint.textContent = '实时操作 · 本地增量刷新'
   } else {
     els.promptInput.placeholder = `向 ${agentName} 发送指令… Enter 发送，Shift+Enter 换行`
@@ -1279,6 +1490,7 @@ function updateComposerState() {
   els.composerFootnote.dataset.state = status?.key || 'offline'
   const footDot = $('.foot-dot', els.composerFootnote)
   if (footDot) footDot.style.background = status?.key === 'busy' ? 'var(--accent)' : status?.key === 'waiting' ? 'var(--warn)' : 'var(--mint)'
+  renderRunStatus()
 }
 
 function composerModelItems() {
@@ -1683,15 +1895,6 @@ function renderUserMessage(message) {
       <div class="markdown-body">${bodyHtml}</div>
     </div>
   </div>`
-}
-
-function userMessageComparable(message) {
-  const cleaned = cleanLiveUserText(userTextOf(message))
-  const names = (message.blocks || []).filter((block) => block.kind === 'file').map((block) => String(block.name || ''))
-  for (const tag of cleaned.tags) {
-    if (tag.kind === 'file') names.push(String(tag.name || ''))
-  }
-  return { text: cleaned.plain.trim(), files: names.join('\u0001') }
 }
 
 function renderToolBlock(block, messageId, index) {
@@ -2490,6 +2693,7 @@ function handleStreamEvent(cliMessage) {
   const event = cliMessage.event
   if (!event?.type) return
   if (event.type === 'message_start') {
+    state.liveNotice = null
     const initialUsage = normalizeUsage(event.message?.usage)
     state.liveStreamMsgId = event.message?.id ? String(event.message.id) : null
     state.draft = {
@@ -2560,6 +2764,7 @@ function pushSystemMessage(text, kind = 'info', options = {}) {
 
 function handleAssistantMessage(cliMessage) {
   if (cliMessage.parent_tool_use_id) return
+  state.liveNotice = null
   const contentRaw = cliMessage.message?.content
   const content = Array.isArray(contentRaw) ? contentRaw : []
   const msgId = cliMessage.message?.id
@@ -2682,24 +2887,19 @@ function handleUserMessage(cliMessage) {
     if (pairedToolIds.length) scheduleToolCardRefresh(pairedToolIds)
     return
   }
-  const incomingText = textBlocks.map((block) => block.text).join('\n').trim()
   const incomingComparable = userMessageComparable({ role: 'user', blocks: textBlocks })
-  for (let index = state.historyAcc.messages.length - 1; index >= 0; index -= 1) {
-    const existing = state.historyAcc.messages[index]
-    if (existing.role !== 'user' || !existing.localEcho) continue
-    const existingComparable = userMessageComparable(existing)
-    if (existingComparable.text === incomingComparable.text && existingComparable.files === incomingComparable.files) {
-      addSeenKeys(keys)
-      if (cliMessage.uuid) {
-        const previousId = existing.id
-        existing.id = cliMessage.uuid
-        updateMessageIdInDom(existing, previousId)
-      }
-      delete existing.localEcho
-      if (pairedToolIds.length) scheduleToolCardRefresh(pairedToolIds)
-      return
+  const echoIndex = findPendingLocalEchoIndex(state.historyAcc.messages, incomingComparable)
+  if (echoIndex >= 0) {
+    const existing = state.historyAcc.messages[echoIndex]
+    addSeenKeys(keys)
+    if (cliMessage.uuid) {
+      const previousId = existing.id
+      existing.id = cliMessage.uuid
+      updateMessageIdInDom(existing, previousId)
     }
-    break
+    delete existing.localEcho
+    if (pairedToolIds.length) scheduleToolCardRefresh(pairedToolIds)
+    return
   }
   addSeenKeys(keys)
   state.historyAcc.messages.push({
@@ -2728,8 +2928,28 @@ function handleSystemMessage(cliMessage, replay = false) {
   }
   if (subtype === 'status') {
     if (typeof cliMessage.permissionMode === 'string') state.permMode = cliMessage.permissionMode
-    state.cliStatus = typeof cliMessage.status === 'string' ? cliMessage.status : undefined
+    if (typeof cliMessage.status === 'string') state.cliStatus = cliMessage.status
+    const statusText = typeof cliMessage.text === 'string' ? cliMessage.text.trim() : ''
+    if (statusText) {
+      state.liveNotice = { text: statusText, at: Date.now() }
+      if (!replay && cliMessage.status === 'failed') {
+        pushSystemMessage(statusText, 'error')
+        renderAllMessages()
+      }
+    }
     updateComposerState()
+    renderRunStatus()
+    return
+  }
+  if (subtype === 'api_error') {
+    const err = cliMessage.error && typeof cliMessage.error === 'object' ? cliMessage.error : {}
+    const detail = String(err.formatted || err.message || cliMessage.message || cliMessage.text || '上游请求失败').trim()
+    const attempt = Number(cliMessage.retryAttempt) || 0
+    const maxRetries = Number(cliMessage.maxRetries) || 0
+    const prefix = attempt > 0 ? `上游请求失败（第 ${attempt}${maxRetries ? `/${maxRetries}` : ''} 次重试）` : '上游请求失败'
+    state.liveNotice = { text: `⚠ ${prefix}：${detail.slice(0, 240)}`, at: Date.now() }
+    updateComposerState()
+    renderRunStatus()
     return
   }
   if (subtype === 'thinking_tokens') return
@@ -2829,16 +3049,43 @@ function handleResultMessage(cliMessage, replay = false) {
   const codexMetaChanged = applyCodexResultMeta(cliMessage)
   const claudeMetaChanged = applyClaudeResultMeta(cliMessage)
   const metaChanged = codexMetaChanged || claudeMetaChanged
+  const wasInterruptRequested = state.interruptRequested
+    || (state.interruptRequestedAt > 0 && Date.now() - state.interruptRequestedAt < 300_000)
+  const errorText = typeof cliMessage.result === 'string' ? cliMessage.result.trim() : ''
+  const interrupted = cliMessage.is_error === true && (
+    wasInterruptRequested
+    || (cliMessage.subtype === 'error_during_execution' && (!errorText || /interrupted|中断|interrupt/i.test(errorText)))
+  )
   state.localBusy = false
+  state.localBusySince = 0
   state.phase = undefined
-  if (!replay && cliMessage.is_error === true) {
-    pushSystemMessage(String(cliMessage.result || cliMessage.subtype || '本轮执行出错'), 'error')
+  state.interruptRequested = false
+  state.interruptRequestedAt = 0
+  state.liveNotice = null
+  state.lastActivityAt = Date.now()
+  if (cliMessage.is_error === true) {
+    if (interrupted) {
+      const detail = errorText && !/^error_during_execution$/i.test(errorText) && !/^interrupted/i.test(errorText) ? errorText : ''
+      state.runOutcome = { kind: 'interrupted', at: Date.now(), message: detail }
+      if (!replay && detail) pushSystemMessage(`已中断本轮生成：${detail}`, 'info')
+    } else {
+      const message = errorText || String(cliMessage.subtype || '本轮执行出错')
+      state.runOutcome = { kind: 'error', at: Date.now(), message }
+      if (!replay) pushSystemMessage(message, 'error')
+    }
+  } else {
+    state.runOutcome = { kind: 'completed', at: Date.now() }
+  }
+  if (state.runOutcome.kind !== 'completed' || metaChanged) {
     renderAllMessages(metaChanged ? { rebuild: true } : {})
   } else {
-    if (metaChanged) renderAllMessages({ rebuild: true })
     updateComposerState()
     renderInspector()
   }
+  renderHeader()
+  renderSessionList()
+  renderRunStatus()
+  if (!replay) scheduleTurnSync(700)
   scheduleSessionsRefresh(450)
 }
 
@@ -2875,6 +3122,18 @@ function registerHistoryTail(rawMessage) {
   if (!rawMessage) return
   if (rawMessage.uuid && state.seen.has(rawMessage.uuid)) return
   const hasToolResults = Array.isArray(rawMessage.blocks) && rawMessage.blocks.some((block) => block?.kind === 'tool_result')
+  if (!hasToolResults && rawMessage.role === 'user') {
+    const echoIndex = findPendingLocalEchoIndex(state.historyAcc.messages, userMessageComparable(rawMessage))
+    if (echoIndex >= 0) {
+      const existing = state.historyAcc.messages[echoIndex]
+      const previousId = existing.id
+      if (rawMessage.uuid) existing.id = rawMessage.uuid
+      updateMessageIdInDom(existing, previousId)
+      delete existing.localEcho
+      addSeenKeys([rawMessage.uuid, ...messageKeys(existing)])
+      return
+    }
+  }
   const toolSnapshot = hasToolResults ? snapshotToolBlocks() : null
   const beforeCount = state.historyAcc.messages.length
   const added = ingestHistoryPage(state.historyAcc, [rawMessage], { prepend: false })
@@ -2903,21 +3162,37 @@ function reconcileApprovalsFromStatus() {
 
 function handleStatusEvent(event) {
   const previous = state.live || {}
-  state.live = { ...previous, ...(event.state || {}) }
+  const nextState = event.state || {}
+  const hadBusy = state.localBusy || previous.busy === true
+  state.live = { ...previous, ...nextState }
   reconcileApprovalsFromStatus()
-  if (typeof event.state?.model === 'string') state.initInfo.model = event.state.model
-  if (typeof event.state?.permissionMode === 'string') state.permMode = event.state.permissionMode
-  if (typeof event.state?.effort === 'string') state.effort = event.state.effort
-  if (event.state?.exited) state.localBusy = false
-  if (event.state?.sessionState === 'idle' && !event.state?.busy && !event.state?.waiting) {
+  if (typeof nextState.model === 'string') state.initInfo.model = nextState.model
+  if (typeof nextState.permissionMode === 'string') state.permMode = nextState.permissionMode
+  if (typeof nextState.effort === 'string') state.effort = nextState.effort
+  if (typeof nextState.lastActivityAt === 'number' && nextState.lastActivityAt > (Number(state.lastActivityAt) || 0)) {
+    state.lastActivityAt = nextState.lastActivityAt
+  }
+  if (nextState.interrupting === true) state.interruptRequested = true
+  if (nextState.exited) {
+    if (hadBusy && !state.runOutcome) state.runOutcome = { kind: 'interrupted', at: Date.now(), message: '会话进程已退出' }
     state.localBusy = false
+    state.localBusySince = 0
+    state.interruptRequested = false
+    state.liveNotice = null
+  }
+  if (nextState.sessionState === 'idle' && !nextState.busy && !nextState.waiting) {
+    state.localBusy = false
+    state.localBusySince = 0
+    state.liveNotice = null
     if (state.draft) commitDraft()
   }
   if (event.state?.goal) state.live.goal = event.state.goal
+  if (hadBusy && !isBusy()) scheduleTurnSync(1000)
   renderHeader()
   updateComposerState()
   renderInspector()
   renderSessionList()
+  renderRunStatus()
   if (event.state?.spawned && !state.historyReady && state.activeSession?.sessionId !== 'new') {
     scheduleInspectorRender()
   }
@@ -2974,6 +3249,7 @@ function handleMovedEvent(event) {
 function handleWsEvent(event, epoch) {
   if (epoch !== state.socketEpoch) return
   if (typeof event.seq === 'number' && event.seq > state.lastSeq) state.lastSeq = event.seq
+  if (event.kind === 'cli' || event.kind === 'tail') state.lastActivityAt = Date.now()
   if ((event.kind === 'cli' || event.kind === 'tail') && state.loadingHistory) {
     state.pendingEvents.push(event)
     return
@@ -2982,6 +3258,13 @@ function handleWsEvent(event, epoch) {
   switch (event.kind) {
     case 'status':
       handleStatusEvent(event)
+      break
+    case 'replay_reset':
+      state.lastSeq = Number(event.seq) || 0
+      state.socketResume = true
+      break
+    case 'session_ended':
+      applySessionEnded(event.reason)
       break
     case 'approval_request': {
       if (!state.approvals.some((approval) => approval.requestId === event.requestId)) {
@@ -3006,12 +3289,17 @@ function handleWsEvent(event, epoch) {
       break
     case 'approval_auto':
       break
-    case 'error':
+    case 'error': {
+      const errorText = String(event.message || '本地引擎返回错误')
+      const wasBusy = isBusy()
       state.localBusy = false
-      pushSystemMessage(String(event.message || '本地引擎返回错误'), 'error')
+      state.localBusySince = 0
+      if (wasBusy) state.runOutcome = { kind: 'error', at: Date.now(), message: errorText }
+      pushSystemMessage(errorText, 'error')
       renderAllMessages()
-      showToast(String(event.message || '操作失败'), { type: 'error' })
+      showToast(errorText, { type: 'error' })
       break
+    }
     case 'cli':
       handleCliMessage(event.msg, event.replay === true)
       break
@@ -3068,6 +3356,7 @@ function handleWsEvent(event, epoch) {
     default:
       break
   }
+  renderRunStatus()
 }
 
 function flushPendingEvents() {
@@ -3318,6 +3607,12 @@ function saveActiveSessionView() {
     effort: state.effort,
     selectedModel: state.selectedModel,
     localBusy: state.localBusy,
+    localBusySince: state.localBusySince,
+    lastActivityAt: state.lastActivityAt,
+    runOutcome: state.runOutcome,
+    interruptRequested: state.interruptRequested,
+    interruptRequestedAt: state.interruptRequestedAt,
+    liveNotice: state.liveNotice,
     phase: state.phase,
     lastSeq: state.lastSeq,
     cliStatus: state.cliStatus,
@@ -3353,6 +3648,8 @@ function resetSessionRuntime(session) {
   cancelSessionFrames()
   clearActiveSocket()
   state.historyEpoch += 1
+  if (state.turnSyncTimer) clearTimeout(state.turnSyncTimer)
+  state.turnSyncTimer = 0
   state.liveStreamMsgId = null
   state.live = { spawned: false, busy: false, waiting: false, pendingApprovalIds: [] }
   state.approvals = []
@@ -3361,6 +3658,12 @@ function resetSessionRuntime(session) {
   state.effort = storedValueFor(state.effortSelections, session.key)
   state.selectedModel = storedValueFor(state.modelSelections, session.key)
   state.localBusy = false
+  state.localBusySince = 0
+  state.lastActivityAt = 0
+  state.runOutcome = null
+  state.interruptRequested = false
+  state.interruptRequestedAt = 0
+  state.liveNotice = null
   state.phase = undefined
   delete state.cliStatus
   state.lastSeq = 0
@@ -3393,6 +3696,8 @@ function restoreSessionView(snapshot, session) {
   cancelSessionFrames()
   clearActiveSocket()
   state.historyEpoch += 1
+  if (state.turnSyncTimer) clearTimeout(state.turnSyncTimer)
+  state.turnSyncTimer = 0
   state.historyAcc = snapshot.historyAcc
   state.historyMeta = { ...snapshot.historyMeta }
   state.seen = snapshot.seen
@@ -3403,6 +3708,12 @@ function restoreSessionView(snapshot, session) {
   state.effort = snapshot.effort ?? storedValueFor(state.effortSelections, session.key)
   state.selectedModel = snapshot.selectedModel ?? storedValueFor(state.modelSelections, session.key)
   state.localBusy = snapshot.localBusy === true
+  state.localBusySince = snapshot.localBusySince || 0
+  state.lastActivityAt = snapshot.lastActivityAt || 0
+  state.runOutcome = snapshot.runOutcome || null
+  state.interruptRequested = snapshot.interruptRequested === true
+  state.interruptRequestedAt = snapshot.interruptRequestedAt || 0
+  state.liveNotice = snapshot.liveNotice || null
   state.phase = snapshot.phase
   if (snapshot.cliStatus !== undefined) state.cliStatus = snapshot.cliStatus
   else delete state.cliStatus
@@ -3848,6 +4159,12 @@ function sendCurrentMessage(textOverride = null) {
     growPromptInput()
     renderAttachments()
   }
+  state.runOutcome = null
+  state.liveNotice = null
+  state.interruptRequested = false
+  state.interruptRequestedAt = 0
+  state.lastActivityAt = Date.now()
+  if (!wasBusy) state.localBusySince = Date.now()
   state.localBusy = true
   state.phase = 'thinking'
   markSessionActivity(session.key)
@@ -3867,14 +4184,15 @@ function sendCurrentMessage(textOverride = null) {
     resetPromptHistoryNav()
   } catch (error) {
     state.localBusy = false
+    state.localBusySince = 0
     pushSystemMessage(`发送失败：${error?.message || error}`, 'error')
     renderAllMessages()
     showToast('发送失败', { type: 'error' })
     return false
   }
   const agentName = session.backend === 'codex' ? 'Codex' : 'Claude'
-  els.composerLive.textContent = wasBusy ? '消息已加入发送队列' : `已发送给 ${agentName}`
-  announce(wasBusy ? '消息已加入发送队列' : '消息已发送')
+  renderRunStatus()
+  announce(wasBusy ? '消息已加入发送队列' : `消息已发送给 ${agentName}`)
   return true
 }
 
@@ -3884,8 +4202,12 @@ function interruptCurrent() {
     return
   }
   if (!isBusy()) return
+  state.interruptRequested = true
+  state.interruptRequestedAt = Date.now()
+  state.liveNotice = null
   state.ws.send(JSON.stringify({ kind: 'control', subtype: 'interrupt' }))
-  els.composerLive.textContent = '已请求停止当前生成'
+  renderRunStatus()
+  updateComposerState()
   showToast('已请求中断当前生成', { duration: 2600 })
   announce('已请求中断')
 }
@@ -4049,6 +4371,12 @@ function chooseNextSessionAfterRemoval(removedKey) {
   state.draft = null
   state.live = { spawned: false, busy: false, waiting: false, pendingApprovalIds: [] }
   state.localBusy = false
+  state.localBusySince = 0
+  state.lastActivityAt = 0
+  state.runOutcome = null
+  state.interruptRequested = false
+  state.interruptRequestedAt = 0
+  state.liveNotice = null
   state.phase = undefined
   state.lastSeq = 0
   delete state.cliStatus
@@ -4121,11 +4449,18 @@ function isClaudeSessionOnline(session) {
 
 function updateSessionActionButtons(root, session) {
   const onlineClaude = isClaudeSessionOnline(session)
+  const activeLive = session?.key === state.activeKey ? state.live : {}
+  const managedOnline = Boolean(session?.managed?.spawned || activeLive.spawned || (session?.key === state.activeKey && isBusy()))
   $$('button[data-session-action], button[data-row-action]', root).forEach((button) => {
     const action = button.dataset.sessionAction || button.dataset.rowAction
+    if (action === 'end') {
+      button.disabled = !managedOnline
+      button.title = managedOnline ? '结束当前会话进程，保留对话记录' : '当前没有由本应用启动的会话进程'
+      return
+    }
     if (action !== 'rename' && action !== 'archive') return
     button.disabled = onlineClaude
-    button.title = onlineClaude ? 'Claude 会话仍在线，等待 CLI 退出后才能执行此操作' : ''
+    button.title = onlineClaude ? 'Claude 会话仍在线，结束会话或等待 CLI 退出后才能执行此操作' : ''
   })
 }
 
@@ -4148,7 +4483,7 @@ function openRowMenu(key, anchor) {
   els.rowMenu.hidden = false
   const rect = anchor.getBoundingClientRect()
   const width = 148
-  const height = 88
+  const height = 124
   const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width))
   const top = Math.max(8, Math.min(window.innerHeight - height - 8, rect.bottom + 5))
   els.rowMenu.style.left = `${left}px`
@@ -4216,6 +4551,7 @@ async function handleSessionMenuAction(action, key = state.activeKey) {
   else if (action === 'copyPath') {
     if (session?.cwd) void copyText(session.cwd, '工作目录已复制')
   } else if (action === 'refresh') refreshCurrentView(true)
+  else if (action === 'end' && session) await requestEndSession(session)
   else if (action === 'archive' && session) await archiveSession(key)
 }
 
@@ -5432,6 +5768,7 @@ function setupActivityTicker() {
       const next = formatElapsed(Date.now() - start)
       if (next && el.textContent !== next) el.textContent = next
     })
+    if (state.activeSession && (isBusy() || state.runOutcome)) renderRunStatus()
   }, 1000)
 }
 
@@ -5457,10 +5794,10 @@ async function init() {
 
   sessionPollTimer = window.setInterval(() => {
     if (!document.hidden && state.backendReady) void refreshSessions({ silent: true })
-  }, 12_000)
+  }, 30_000)
   backendPollTimer = window.setInterval(() => {
     if (!document.hidden && state.backendReady) void loadBackendStatus()
-  }, 45_000)
+  }, 180_000)
 }
 
 window.__agentDesktop = {

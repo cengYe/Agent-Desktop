@@ -2,6 +2,7 @@
 // server/src/backends/claude/discovery.ts, trimmed for the embedded Agent-Desktop engine).
 
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
+import { open, readdir, stat, type FileHandle } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { CLAUDE_DIR, DATA_DIR, ensureDir, readJsonFile, sanitizePath, transcriptPathOf, writeJsonFile } from './util'
 import { saveUpload } from './uploads'
@@ -70,6 +71,20 @@ export function liveSessionInfo(sessionId: string): { status: DiscoveredSession[
   return p ? { status: normalizeStatus(p.status), pid: p.pid } : undefined
 }
 
+export function liveSessionCwd(sessionId: string): string | undefined {
+  return readPidFiles().get(sessionId)?.cwd
+}
+
+export function isInternalObserverSession(session: { cwd?: string; title?: string }): boolean {
+  const cwd = String(session.cwd || '').replace(/\\/g, '/')
+  const title = String(session.title || '').toLowerCase()
+  return cwd.includes('/.claude-mem/observer-sessions') || title === 'claude-mem observer'
+}
+
+function isInternalObserverSlug(slug: string): boolean {
+  return slug.toLowerCase().includes('claude-mem-observer-sessions')
+}
+
 function textOfContent(content: unknown, sep: string): string {
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
@@ -93,26 +108,9 @@ const NON_PREVIEW_PREFIXES = [
   '<teammate-message>',
 ]
 
-export function extractMeta(path: string): { title?: string; lastPrompt?: string; cwd?: string } {
-  let head: string
-  let tail = ''
-  try {
-    const fd = openSync(path, 'r')
-    const size = fstatSync(fd).size
-    const CHUNK = 64 * 1024
-    const headBuf = Buffer.alloc(Math.min(CHUNK, size))
-    readSync(fd, headBuf, 0, headBuf.length, 0)
-    head = headBuf.toString('utf8')
-    if (size > CHUNK) {
-      const tailBuf = Buffer.alloc(CHUNK)
-      readSync(fd, tailBuf, 0, CHUNK, size - CHUNK)
-      tail = tailBuf.toString('utf8')
-    }
-    closeSync(fd)
-  } catch {
-    return {}
-  }
+const META_CHUNK = 64 * 1024
 
+function parseMetaText(head: string, tail: string): { title?: string; lastPrompt?: string; cwd?: string } {
   let title: string | undefined
   let cwd: string | undefined
   let firstPrompt: string | undefined
@@ -159,6 +157,55 @@ export function extractMeta(path: string): { title?: string; lastPrompt?: string
   return { title: title ?? firstPrompt, lastPrompt, cwd }
 }
 
+export function extractMeta(path: string): { title?: string; lastPrompt?: string; cwd?: string } {
+  let head: string
+  let tail = ''
+  try {
+    const fd = openSync(path, 'r')
+    try {
+      const size = fstatSync(fd).size
+      const headBuf = Buffer.alloc(Math.min(META_CHUNK, size))
+      readSync(fd, headBuf, 0, headBuf.length, 0)
+      head = headBuf.toString('utf8')
+      if (size > META_CHUNK) {
+        const tailBuf = Buffer.alloc(META_CHUNK)
+        readSync(fd, tailBuf, 0, META_CHUNK, size - META_CHUNK)
+        tail = tailBuf.toString('utf8')
+      }
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return {}
+  }
+  return parseMetaText(head, tail)
+}
+
+async function extractMetaAsync(path: string): Promise<ReturnType<typeof extractMeta>> {
+  let head: string
+  let tail = ''
+  try {
+    const handle = await open(path, 'r')
+    try {
+      const { size } = await handle.stat()
+      const headLen = Math.min(META_CHUNK, size)
+      const headBuf = Buffer.alloc(headLen)
+      const headRead = await handle.read(headBuf, 0, headLen, 0)
+      head = headBuf.toString('utf8', 0, headRead.bytesRead)
+      if (size > META_CHUNK) {
+        const tailBuf = Buffer.alloc(META_CHUNK)
+        const tailRead = await handle.read(tailBuf, 0, META_CHUNK, size - META_CHUNK)
+        tail = tailBuf.toString('utf8', 0, tailRead.bytesRead)
+      }
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return {}
+  }
+  return parseMetaText(head, tail)
+}
+
 function createMtimeLru<V>(cap: number) {
   const cache = new Map<string, { mtimeMs: number; size: number; value: V }>()
   return {
@@ -180,12 +227,20 @@ function createMtimeLru<V>(cap: number) {
   }
 }
 
-const metaCache = createMtimeLru<ReturnType<typeof extractMeta>>(64)
+const metaCache = createMtimeLru<ReturnType<typeof extractMeta>>(4096)
 
 function extractMetaCached(path: string, mtimeMs: number, size: number): ReturnType<typeof extractMeta> {
   const hit = metaCache.get(path, mtimeMs, size)
   if (hit) return hit
   const meta = extractMeta(path)
+  metaCache.set(path, mtimeMs, size, meta)
+  return meta
+}
+
+async function extractMetaCachedAsync(path: string, mtimeMs: number, size: number): Promise<ReturnType<typeof extractMeta>> {
+  const hit = metaCache.get(path, mtimeMs, size)
+  if (hit) return hit
+  const meta = await extractMetaAsync(path)
   metaCache.set(path, mtimeMs, size, meta)
   return meta
 }
@@ -200,43 +255,91 @@ export function sessionMetaOf(slug: string, sessionId: string): ReturnType<typeo
   }
 }
 
-export function listClaudeSessions(): DiscoveredSession[] {
+interface TranscriptFile {
+  slug: string
+  sessionId: string
+  path: string
+}
+
+const SCAN_CONCURRENCY = 12
+let listInflight: Promise<DiscoveredSession[]> | undefined
+
+export function listClaudeSessions(): Promise<DiscoveredSession[]> {
+  if (!listInflight) {
+    listInflight = collectClaudeSessions().finally(() => {
+      listInflight = undefined
+    })
+  }
+  return listInflight
+}
+
+async function collectClaudeSessions(): Promise<DiscoveredSession[]> {
   const projectsDir = join(CLAUDE_DIR, 'projects')
-  const live = readPidFiles()
   const out: DiscoveredSession[] = []
-  if (!existsSync(projectsDir)) return out
-  for (const slug of readdirSync(projectsDir)) {
+  let slugs: string[]
+  try {
+    slugs = await readdir(projectsDir)
+  } catch {
+    return out
+  }
+
+  const files: TranscriptFile[] = []
+  for (const slug of slugs) {
+    if (isInternalObserverSlug(slug)) continue
     const dir = join(projectsDir, slug)
-    let isDir = false
+    let entries: string[]
     try {
-      isDir = statSync(dir).isDirectory()
-    } catch {}
-    if (!isDir) continue
-    for (const f of readdirSync(dir)) {
+      const dirStat = await stat(dir)
+      if (!dirStat.isDirectory()) continue
+      entries = await readdir(dir)
+    } catch {
+      continue
+    }
+    for (const f of entries) {
       if (!f.endsWith('.jsonl')) continue
-      const sessionId = f.slice(0, -'.jsonl'.length)
-      const full = join(dir, f)
+      files.push({ slug, sessionId: f.slice(0, -'.jsonl'.length), path: join(dir, f) })
+    }
+  }
+
+  const metaResults: Array<{ file: TranscriptFile; meta: ReturnType<typeof extractMeta>; mtimeMs: number; size: number } | undefined> = new Array(files.length)
+  let cursor = 0
+  const worker = async () => {
+    for (;;) {
+      const idx = cursor++
+      if (idx >= files.length) return
+      const file = files[idx]!
       try {
-        const fst = statSync(full)
-        const meta = extractMetaCached(full, fst.mtimeMs, fst.size)
-        const pid = live.get(sessionId)
-        out.push({
-          sessionId,
-          cwd: meta.cwd ?? pid?.cwd,
-          slug,
-          title: meta.title,
-          lastPrompt: meta.lastPrompt,
-          mtime: fst.mtimeMs,
-          sizeBytes: fst.size,
-          status: pid ? normalizeStatus(pid.status) : 'offline',
-          live: pid ? { pid: pid.pid, startedAt: pid.startedAt, kind: pid.kind } : undefined,
-        })
+        const fst = await stat(file.path)
+        if (!fst.isFile()) continue
+        const meta = await extractMetaCachedAsync(file.path, fst.mtimeMs, fst.size)
+        if (isInternalObserverSession({ cwd: meta.cwd, title: meta.title })) continue
+        metaResults[idx] = { file, meta, mtimeMs: fst.mtimeMs, size: fst.size }
       } catch {}
     }
+  }
+  await Promise.all(Array.from({ length: Math.min(SCAN_CONCURRENCY, files.length) }, () => worker()))
+
+  const live = readPidFiles()
+  for (const entry of metaResults) {
+    if (!entry) continue
+    const { file, meta, mtimeMs, size } = entry
+    const pid = live.get(file.sessionId)
+    out.push({
+      sessionId: file.sessionId,
+      cwd: meta.cwd ?? pid?.cwd,
+      slug: file.slug,
+      title: meta.title,
+      lastPrompt: meta.lastPrompt,
+      mtime: mtimeMs,
+      sizeBytes: size,
+      status: pid ? normalizeStatus(pid.status) : 'offline',
+      live: pid ? { pid: pid.pid, startedAt: pid.startedAt, kind: pid.kind } : undefined,
+    })
   }
   const seen = new Set(out.map((s) => s.sessionId))
   for (const [sessionId, pid] of live) {
     if (seen.has(sessionId)) continue
+    if (isInternalObserverSession({ cwd: pid.cwd, title: pid.name })) continue
     out.push({
       sessionId,
       cwd: pid.cwd,
@@ -391,70 +494,171 @@ function normalizeHistoryUsage(raw: unknown): HistoryUsage | undefined {
   return Object.values(usage).some((value) => value > 0) ? usage : undefined
 }
 
-interface ParsedTranscript {
-  fileBytes: number
-  msgs: HistoryMessage[]
-  msgLineIdx: number[]
-  selectable: boolean[]
-  lastBoundaryLine: number
+const HISTORY_CHUNK_BYTES = 4 * 1024 * 1024
+
+interface BoundaryInfo {
+  lastBoundaryOffset?: number
+  cleanAboveOffset?: number
 }
 
-const parseCache = createMtimeLru<ParsedTranscript>(8)
+const boundaryCache = createMtimeLru<BoundaryInfo>(32)
 
-function parseTranscript(raw: Buffer): ParsedTranscript {
-  const lines = raw.toString('utf8').split('\n')
-  const msgs: HistoryMessage[] = []
-  const msgLineIdx: number[] = []
-  const selectable: boolean[] = []
-  let lastBoundaryLine = -1
-  for (let li = 0; li < lines.length; li++) {
-    const t = lines[li].trim()
-    if (!t.startsWith('{')) continue
-    let obj: Record<string, unknown>
-    try {
-      obj = JSON.parse(t)
-    } catch {
-      continue
+function isCompactBoundaryEntry(obj: Record<string, unknown>): boolean {
+  return (obj.type === 'system' && obj.subtype === 'compact_boundary') || obj.isCompactSummary === true
+}
+
+async function* iterateLinesBackward(
+  handle: FileHandle,
+  endOffset: number,
+): AsyncGenerator<{ offset: number; line: Buffer }> {
+  let pos = Math.max(0, Math.floor(endOffset))
+  let carry: Buffer = Buffer.alloc(0)
+  while (pos > 0) {
+    const start = Math.max(0, pos - HISTORY_CHUNK_BYTES)
+    const len = pos - start
+    const buf = Buffer.allocUnsafe(len)
+    let filled = 0
+    while (filled < len) {
+      const { bytesRead } = await handle.read(buf, filled, len - filled, start + filled)
+      if (bytesRead <= 0) break
+      filled += bytesRead
     }
-    if (obj.type === 'system' && obj.subtype === 'compact_boundary') lastBoundaryLine = li
-    if (obj.isCompactSummary === true) lastBoundaryLine = li
-    if (obj.isSidechain) continue
-    const msg = entryToHistoryMessage(obj)
-    if (!msg) continue
-    msgs.push(msg)
-    msgLineIdx.push(li)
-    selectable.push(msg.role !== 'user' || isSelectableRewindTarget(obj))
+    if (filled === 0) break
+    const chunk = filled === len ? buf : buf.subarray(0, filled)
+    const combined = carry.length > 0 ? Buffer.concat([chunk, carry]) : chunk
+    const firstNl = combined.indexOf(0x0a)
+    let segEnd = combined.length
+    if (segEnd > 0 && combined[segEnd - 1] === 0x0a) segEnd -= 1
+    while (segEnd > 0) {
+      const nl = combined.lastIndexOf(0x0a, segEnd - 1)
+      const segStart = nl + 1
+      if (start > 0 && segStart === 0) break
+      if (segEnd > segStart) yield { offset: start + segStart, line: combined.subarray(segStart, segEnd) }
+      if (nl < 0) {
+        segEnd = 0
+        break
+      }
+      segEnd = nl
+    }
+    if (start > 0) {
+      carry = firstNl < 0 ? combined : combined.subarray(0, firstNl + 1)
+    } else {
+      carry = Buffer.alloc(0)
+    }
+    pos = start
   }
-  return { fileBytes: raw.length, msgs, msgLineIdx, selectable, lastBoundaryLine }
 }
 
-export function readClaudeHistory(
+async function findBoundaryInRange(handle: FileHandle, fromOffset: number, floorOffset: number): Promise<number | undefined> {
+  for await (const { offset, line } of iterateLinesBackward(handle, fromOffset)) {
+    if (offset < floorOffset) break
+    const text = line.toString('utf8')
+    if (!text.includes('compact') && !text.includes('Compact')) continue
+    const trimmed = text.trim()
+    if (!trimmed.startsWith('{')) continue
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>
+      if (isCompactBoundaryEntry(obj)) return offset
+    } catch {}
+  }
+  return undefined
+}
+
+export async function readClaudeHistory(
   slug: string,
   sessionId: string,
   opts?: { limit?: number; before?: number },
-): HistoryPage {
-  const limit = opts?.limit ?? 300
-  const before = opts?.before
+): Promise<HistoryPage> {
+  const rawLimit = opts?.limit ?? 300
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 300
   const path = transcriptPathOf(slug, sessionId)
-  if (!existsSync(path)) return { messages: [], fileBytes: 0, hasMore: false }
-  const st = statSync(path)
-  let parsed = parseCache.get(path, st.mtimeMs, st.size)
-  if (!parsed) {
-    parsed = parseTranscript(readFileSync(path))
-    parseCache.set(path, st.mtimeMs, st.size, parsed)
+  let handle: FileHandle
+  try {
+    handle = await open(path, 'r')
+  } catch {
+    return { messages: [], fileBytes: 0, hasMore: false }
   }
-  const { fileBytes, msgs, msgLineIdx, selectable, lastBoundaryLine } = parsed
-  for (let i = 0; i < msgs.length; i++) {
-    msgs[i].rewindable = msgLineIdx[i] > lastBoundaryLine && selectable[i]
+  try {
+    const st = await handle.stat()
+    const fileBytes = st.size
+    const before = opts?.before
+    const endOffset =
+      before != null && Number.isFinite(before)
+        ? Math.max(0, Math.min(Math.floor(before), fileBytes))
+        : fileBytes
+    if (fileBytes === 0 || endOffset === 0) return { messages: [], fileBytes, hasMore: false }
+
+    const cached = boundaryCache.get(path, st.mtimeMs, st.size)
+    let lastBoundaryOffset = cached?.lastBoundaryOffset
+    let cleanAboveOffset = cached?.cleanAboveOffset
+    let boundarySeenAfter = false
+    let noBoundaryAbove = before == null
+    if (!noBoundaryAbove) {
+      if (lastBoundaryOffset != null) {
+        boundarySeenAfter = lastBoundaryOffset >= endOffset
+        noBoundaryAbove = true
+      } else if (cleanAboveOffset != null && cleanAboveOffset <= endOffset) {
+        noBoundaryAbove = true
+      } else {
+        const above = await findBoundaryInRange(handle, fileBytes, endOffset)
+        if (above != null) {
+          lastBoundaryOffset = above
+          boundarySeenAfter = true
+        } else {
+          noBoundaryAbove = true
+        }
+      }
+    }
+
+    const picked: Array<{ msg: HistoryMessage; offset: number }> = []
+    let lastProcessedOffset: number | undefined
+    let stoppedEarly = false
+    for await (const { offset, line } of iterateLinesBackward(handle, endOffset)) {
+      lastProcessedOffset = offset
+      const raw = line.toString('utf8').trim()
+      if (!raw.startsWith('{')) continue
+      let obj: Record<string, unknown>
+      try {
+        obj = JSON.parse(raw) as Record<string, unknown>
+      } catch {
+        continue
+      }
+      if (isCompactBoundaryEntry(obj)) {
+        boundarySeenAfter = true
+        if (lastBoundaryOffset == null || offset > lastBoundaryOffset) lastBoundaryOffset = offset
+      }
+      if (obj.isSidechain) continue
+      const msg = entryToHistoryMessage(obj)
+      if (!msg) continue
+      const selectable = msg.role !== 'user' || isSelectableRewindTarget(obj)
+      msg.rewindable = !boundarySeenAfter && selectable
+      picked.push({ msg, offset })
+      if (picked.length >= limit + 1) {
+        stoppedEarly = true
+        break
+      }
+    }
+
+    if (lastBoundaryOffset != null) {
+      boundaryCache.set(path, st.mtimeMs, st.size, { lastBoundaryOffset })
+    } else if (noBoundaryAbove) {
+      const low = stoppedEarly ? (lastProcessedOffset ?? endOffset) : 0
+      const nextClean = cleanAboveOffset != null ? Math.min(cleanAboveOffset, low) : low
+      boundaryCache.set(path, st.mtimeMs, st.size, { cleanAboveOffset: nextClean })
+    } else if (cleanAboveOffset != null) {
+      boundaryCache.set(path, st.mtimeMs, st.size, { cleanAboveOffset })
+    }
+
+    const hasMore = picked.length > limit
+    const windowRev = picked.slice(0, limit)
+    const messages = windowRev.map((item) => item.msg).reverse()
+    const nextBefore = hasMore && windowRev.length > 0 ? windowRev[windowRev.length - 1]!.offset : undefined
+    return nextBefore == null
+      ? { messages, fileBytes, hasMore }
+      : { messages, fileBytes, hasMore, nextBefore }
+  } finally {
+    await handle.close().catch(() => {})
   }
-  const eligible: number[] = []
-  for (let i = 0; i < msgs.length; i++) {
-    if (before == null || msgLineIdx[i]! < before) eligible.push(i)
-  }
-  const windowIdx = eligible.slice(-limit)
-  const hasMore = eligible.length > windowIdx.length
-  const nextBefore = hasMore && windowIdx.length > 0 ? msgLineIdx[windowIdx[0]!] : undefined
-  return { messages: windowIdx.map((i) => msgs[i]!), fileBytes, hasMore, nextBefore }
 }
 
 // ---------- 离线上下文水合（transcript 尾部最后一条主线 assistant 的 usage） ----------

@@ -90,10 +90,23 @@ export async function pumpLines(
       while ((idx = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, idx).trim()
         buf = buf.slice(idx + 1)
-        if (line) onLine(line)
+        if (!line) continue
+        try {
+          onLine(line)
+        } catch (e) {
+          if (onError) onError(e)
+          else warn('[pumpLines] 处理行异常:', e)
+        }
       }
     }
-    if (buf.trim()) onLine(buf.trim())
+    if (buf.trim()) {
+      try {
+        onLine(buf.trim())
+      } catch (e) {
+        if (onError) onError(e)
+        else warn('[pumpLines] 处理行异常:', e)
+      }
+    }
   } catch (e) {
     if (onError) onError(e)
     else warn('[pumpLines] 读取异常:', e)

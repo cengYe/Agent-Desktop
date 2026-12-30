@@ -123,9 +123,9 @@ export function resolveStatus(session, live = {}) {
   const state = live.sessionState ?? managed.sessionState
   const pending = live.pendingApprovalIds ?? managed.pendingApprovalIds ?? []
   if (pending.length > 0 || live.waiting || managed.waiting) return { key: 'waiting', label: '等待审批' }
-  if (live.busy != null ? live.busy : managed.busy || session?.status === 'busy') return { key: 'busy', label: '工作中' }
+  if (live.busy != null ? live.busy : managed.busy || session?.status === 'busy') return { key: 'busy', label: '执行中' }
   if (live.spawned || session?.live || state === 'idle' || session?.status === 'idle') return { key: 'idle', label: '空闲' }
-  if (session?.status === 'busy') return { key: 'busy', label: '工作中' }
+  if (session?.status === 'busy') return { key: 'busy', label: '执行中' }
   return { key: 'offline', label: '离线' }
 }
 
@@ -134,7 +134,7 @@ export function statusDescription(session, live = {}, wsConnected = false) {
   if (!wsConnected) return { key: 'offline', label: '连接中' }
   const status = resolveStatus(session, live)
   if (status.key === 'waiting') return { key: 'waiting', label: '等待审批' }
-  if (status.key === 'busy') return { key: 'busy', label: live.tailing ? '外部会话工作中' : '工作中' }
+  if (status.key === 'busy') return { key: 'busy', label: live.tailing ? '外部会话工作中' : '执行中' }
   if (session.backend === 'claude') {
     if (live.spawned) return { key: 'idle', label: 'Claude 空闲' }
     if (session.live) return { key: 'idle', label: '外部会话跟踪中' }
@@ -722,4 +722,29 @@ export function cleanLiveUserText(text) {
   const tail = value.slice(cursor).trim()
   if (tail) plain.push(tail)
   return { interrupted, tags, plain: plain.map((item) => item.replace(/<\/?(?:command-message|command-name|command-args)[^>]*>/g, '').trim()).filter(Boolean).join('\n\n').trim() }
+}
+
+export function userMessageComparable(message) {
+  const cleaned = cleanLiveUserText(userTextOf(message))
+  const names = (message?.blocks || []).filter((block) => block.kind === 'file').map((block) => String(block.name || ''))
+  for (const tag of cleaned.tags) {
+    if (tag.kind === 'file') names.push(String(tag.name || ''))
+  }
+  return { text: cleaned.plain.trim(), files: names.join('\u0001') }
+}
+
+/**
+ * Find the oldest still-pending local echo whose text/files match an incoming
+ * user message. CLI user echoes can trail behind several queued local echoes,
+ * so every pending echo must be considered instead of only the latest one.
+ */
+export function findPendingLocalEchoIndex(messages, incomingComparable) {
+  if (!Array.isArray(messages) || !incomingComparable) return -1
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]
+    if (!message || message.role !== 'user' || message.localEcho !== true) continue
+    const comparable = userMessageComparable(message)
+    if (comparable.text === incomingComparable.text && comparable.files === incomingComparable.files) return index
+  }
+  return -1
 }

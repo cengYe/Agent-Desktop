@@ -164,6 +164,7 @@
                   <button type="button" role="menuitem" data-session-action="copyPath"><span>复制工作目录</span></button>
                   <button type="button" role="menuitem" data-session-action="refresh"><span>刷新会话</span><kbd>Ctrl R</kbd></button>
                   <hr />
+                  <button type="button" role="menuitem" data-session-action="end"><span>结束会话</span></button>
                   <button type="button" role="menuitem" class="danger" data-session-action="archive"><span>归档到回收站</span></button>
                 </div>
               </div>
@@ -209,6 +210,7 @@
             </button>
 
             <div class="composer-wrap" id="composerWrap">
+              <div class="run-status" id="runStatus" role="status" aria-live="polite" hidden></div>
               <!-- Lucian UX/UI Prompt #452 · AI prompt box · adapted as the Claude / Codex command composer -->
               <div class="ux u452 app-composer" id="composer">
                 <div class="u452-box composer-box" id="composerBox">
@@ -362,6 +364,7 @@
 
       <div class="row-menu" id="rowMenu" role="menu" hidden>
         <button type="button" role="menuitem" data-row-action="rename">重命名</button>
+        <button type="button" role="menuitem" data-row-action="end">结束会话</button>
         <button type="button" role="menuitem" data-row-action="archive" class="danger">归档</button>
       </div>
 

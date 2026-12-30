@@ -144,6 +144,9 @@ export class ClaudeSession {
   private sawStateEvents = false
   private runState: SessionRunState = 'idle'
   private fallbackBusy = false
+  private busyStartedAt: number | undefined
+  private activityAt: number | undefined
+  private interruptRequested = false
   private activeTasks = new Map<string, BackgroundTask>()
   private toolUseParents = new Map<string, string>()
   private queuedTexts: Array<{ text: string; images?: ImageAttachment[] }> = []
@@ -171,10 +174,10 @@ export class ClaudeSession {
   get busy(): boolean {
     if (this.exited) return false
     if (this.queuedTexts.length > 0) return true
-    if (this.activeTasks.size > 0) return true
     if (this.pendingControlRequests.size > 0) return true
+    if (this.fallbackBusy) return true
     if (this.sawStateEvents) return this.runState === 'running' || this.runState === 'requires_action'
-    return this.fallbackBusy
+    return false
   }
 
   get waiting(): boolean {
@@ -184,6 +187,18 @@ export class ClaudeSession {
 
   get sessionState(): SessionRunState {
     return this.exited ? 'idle' : this.runState
+  }
+
+  get busySince(): number | undefined {
+    return this.busy ? this.busyStartedAt : undefined
+  }
+
+  get lastActivityAt(): number | undefined {
+    return this.activityAt
+  }
+
+  get interrupting(): boolean {
+    return this.interruptRequested && this.busy
   }
 
   get connectedClients(): number {
@@ -270,6 +285,9 @@ export class ClaudeSession {
     this.sawStateEvents = false
     this.runState = 'idle'
     this.fallbackBusy = false
+    this.busyStartedAt = undefined
+    this.activityAt = Date.now()
+    this.interruptRequested = false
     this.activeTasks.clear()
     this.toolUseParents.clear()
     const initTimeout = this.desktopMode ? 15_000 : 10_000
@@ -322,19 +340,25 @@ export class ClaudeSession {
       this.cb.onStatusChange?.()
       return
     }
-    const priority = sendMode === 'steer' && this.busy ? ('now' as const) : undefined
+    const wasBusy = this.busy
+    const priority = sendMode === 'steer' && wasBusy ? ('now' as const) : undefined
     this.write(userMessage(text, priority, images))
     if (priority) this.cb.onTurnTearingDown?.()
-    if (!this.sawStateEvents) {
-      this.fallbackBusy = true
-      this.cb.onStatusChange?.()
-    }
+    if (!wasBusy) this.busyStartedAt = Date.now()
+    this.activityAt = Date.now()
+    this.interruptRequested = false
+    this.fallbackBusy = true
+    this.cb.onStatusChange?.()
   }
 
   sendControl(subtype: string, extra: Record<string, unknown> = {}): string {
     const requestId = nextRequestId()
     this.write({ type: 'control_request', request_id: requestId, request: { ...extra, subtype } })
-    if (subtype === 'interrupt') this.cb.onTurnTearingDown?.()
+    if (subtype === 'interrupt') {
+      this.interruptRequested = true
+      this.activityAt = Date.now()
+      this.cb.onTurnTearingDown?.()
+    }
     return requestId
   }
 
@@ -394,6 +418,9 @@ export class ClaudeSession {
     this.exited = true
     this.fallbackBusy = false
     this.runState = 'idle'
+    this.busyStartedAt = undefined
+    this.interruptRequested = false
+    this.activityAt = Date.now()
     this.activeTasks.clear()
     this.toolUseParents.clear()
     this.queuedTexts.length = 0
@@ -453,6 +480,7 @@ export class ClaudeSession {
       warn(`[session ${this.key}] 非 JSON 行:`, line.slice(0, 200))
       return
     }
+    this.activityAt = Date.now()
     if (msg.type === 'system' && msg.subtype === 'init') {
       this.sessionId = typeof msg.session_id === 'string' ? msg.session_id : this.sessionId
       if (typeof msg.model === 'string') {
@@ -476,7 +504,12 @@ export class ClaudeSession {
         this.runState = st
         if (st === 'idle') {
           this.fallbackBusy = false
+          this.busyStartedAt = undefined
+          this.interruptRequested = false
+          this.activeTasks.clear()
           this.flushQueue()
+        } else if (!this.busyStartedAt) {
+          this.busyStartedAt = Date.now()
         }
         this.cb.onStatusChange?.()
       }
@@ -516,8 +549,12 @@ export class ClaudeSession {
     if (msg.type === 'system' && msg.subtype === 'task_notification' && typeof msg.task_id === 'string') {
       if (this.activeTasks.delete(msg.task_id)) this.cb.onStatusChange?.()
     }
-    if (msg.type === 'result' && !this.sawStateEvents) {
+    if (msg.type === 'result') {
       this.fallbackBusy = false
+      this.runState = 'idle'
+      this.busyStartedAt = undefined
+      this.interruptRequested = false
+      this.activeTasks.clear()
       this.flushQueue()
       this.cb.onStatusChange?.()
     }

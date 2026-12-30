@@ -6,15 +6,18 @@ import {
   collectTools,
   createHistoryAccumulator,
   filterSessions,
+  findPendingLocalEchoIndex,
   formatToolInput,
   formatTokens,
   groupSessions,
   ingestHistoryPage,
   normalizeToolCommand,
   renderMarkdown,
+  resolveStatus,
   summarizeTool,
   statusDescription,
   updateToolResult,
+  userMessageComparable,
 } from '../public/core.js'
 
 describe('markdown renderer', () => {
@@ -40,6 +43,41 @@ describe('markdown renderer', () => {
     expect(html).toContain('task-item is-done')
     expect(html).toContain('<table>')
     expect(html).toContain('<td>2</td>')
+  })
+})
+
+describe('pending user echo matching', () => {
+  test('matches an earlier local echo even when a queued message follows it', () => {
+    const messages = [
+      { id: 'assistant-1', role: 'assistant', blocks: [{ kind: 'text', text: '上一轮回复' }] },
+      { id: 'local-1', role: 'user', localEcho: true, blocks: [{ kind: 'text', text: '当前fms和fms_admin小程序有哪几个账号可以用' }] },
+      { id: 'local-2', role: 'user', localEcho: true, blocks: [{ kind: 'text', text: '准备一下脚本' }] },
+    ]
+    const incoming = userMessageComparable({ role: 'user', blocks: [{ kind: 'text', text: '当前fms和fms_admin小程序有哪几个账号可以用' }] })
+    expect(findPendingLocalEchoIndex(messages, incoming)).toBe(1)
+    const queued = userMessageComparable({ role: 'user', blocks: [{ kind: 'text', text: '准备一下脚本' }] })
+    expect(findPendingLocalEchoIndex(messages, queued)).toBe(2)
+  })
+
+  test('pairs identical pending echoes in FIFO order', () => {
+    const messages = [
+      { id: 'local-1', role: 'user', localEcho: true, blocks: [{ kind: 'text', text: '继续' }] },
+      { id: 'local-2', role: 'user', localEcho: true, blocks: [{ kind: 'text', text: '继续' }] },
+    ]
+    const incoming = userMessageComparable({ role: 'user', blocks: [{ kind: 'text', text: '继续' }] })
+    expect(findPendingLocalEchoIndex(messages, incoming)).toBe(0)
+  })
+
+  test('ignores reconciled messages and strips system reminders when comparing', () => {
+    const messages = [
+      { id: 'history-user', role: 'user', blocks: [{ kind: 'text', text: '准备一下脚本' }] },
+      { id: 'local-1', role: 'user', localEcho: true, blocks: [{ kind: 'text', text: '准备一下脚本' }] },
+      { id: 'local-2', role: 'user', localEcho: true, blocks: [{ kind: 'text', text: '补一下数据' }] },
+    ]
+    const incoming = userMessageComparable({ role: 'user', blocks: [{ kind: 'text', text: '<system-reminder>ctx</system-reminder>准备一下脚本' }] })
+    expect(findPendingLocalEchoIndex(messages, incoming)).toBe(1)
+    const missing = userMessageComparable({ role: 'user', blocks: [{ kind: 'text', text: '没有匹配' }] })
+    expect(findPendingLocalEchoIndex(messages, missing)).toBe(-1)
   })
 })
 
@@ -151,6 +189,12 @@ describe('session grouping and approvals', () => {
   test('describes idle Claude and Codex sessions with the right backend name', () => {
     expect(statusDescription({ backend: 'claude', managed: {} }, { spawned: true }, true)).toEqual({ key: 'idle', label: 'Claude 空闲' })
     expect(statusDescription({ backend: 'codex', managed: {} }, { spawned: true }, true)).toEqual({ key: 'idle', label: 'Codex 空闲' })
+  })
+
+  test('labels running and waiting sessions explicitly', () => {
+    expect(resolveStatus({ backend: 'claude' }, { busy: true })).toEqual({ key: 'busy', label: '执行中' })
+    expect(resolveStatus({ backend: 'claude' }, { waiting: true })).toEqual({ key: 'waiting', label: '等待审批' })
+    expect(statusDescription({ backend: 'claude' }, { busy: true }, true)).toEqual({ key: 'busy', label: '执行中' })
   })
 
   test('groups sessions into today, yesterday, week and older buckets', () => {
