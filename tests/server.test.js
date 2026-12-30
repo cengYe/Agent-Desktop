@@ -67,6 +67,7 @@ describe('embedded local engine', () => {
     expect(health.backendReady).toBe(true)
     expect(health.adapterFor).toBe('local engine (claude + codex)')
     expect(health.deskVersion).toBe('1.1.0')
+    expect(health.codeStamp).toMatch(/^[a-f0-9]{64}$/)
   })
 
   test('serves config from the embedded engine', async () => {

@@ -5,7 +5,8 @@
  * Everything runs in this single Bun process: no Anyplane service, no external proxy,
  * no separate token, no new runtime npm packages.
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -16,6 +17,30 @@ const DESK_PORT = Number(process.env.AGENT_DESKTOP_PORT || 7481)
 const PUBLIC_DIR = resolve(import.meta.dir, 'public')
 const DESK_VERSION = '1.1.0'
 const ADAPTER_FOR = 'local engine (claude + codex)'
+
+function computeServerCodeStamp(): string {
+  try {
+    const root = import.meta.dir
+    const relative = ['server.ts']
+    try {
+      for (const name of readdirSync(join(root, 'server')).filter((f) => f.endsWith('.ts')).sort()) {
+        relative.push(`server/${name}`)
+      }
+    } catch {}
+    const hash = createHash('sha256')
+    for (const rel of relative) {
+      hash.update(`${rel}\n`)
+      try {
+        hash.update(readFileSync(join(root, rel)))
+      } catch {}
+    }
+    return hash.digest('hex')
+  } catch {
+    return ''
+  }
+}
+
+const SERVER_CODE_STAMP = computeServerCodeStamp()
 
 function openDesktopWindow(url: string): void {
   try {
@@ -106,6 +131,7 @@ const server = Bun.serve<WSData>({
         adapterFor: ADAPTER_FOR,
         backend: 'local',
         backendReady: true,
+        codeStamp: SERVER_CODE_STAMP,
       })
     }
 

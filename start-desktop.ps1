@@ -5,13 +5,78 @@ $port = if ($env:AGENT_DESKTOP_PORT) { [int]$env:AGENT_DESKTOP_PORT } else { 748
 $baseUrl = "http://127.0.0.1:$port"
 $pidFile = Join-Path $root '.desk-server.pid'
 
-function Test-AgentDesktop {
+function Get-AgentDesktopHealth {
   try {
-    $health = Invoke-RestMethod -Uri "$baseUrl/__desk/health" -TimeoutSec 2
-    return $health.ok -eq $true
+    return Invoke-RestMethod -Uri "$baseUrl/__desk/health" -TimeoutSec 2
   } catch {
-    return $false
+    return $null
   }
+}
+
+function Test-AgentDesktop {
+  $health = Get-AgentDesktopHealth
+  return ($null -ne $health -and $health.ok -eq $true)
+}
+
+function Get-ServerCodeStamp {
+  $relative = New-Object System.Collections.Generic.List[string]
+  $relative.Add('server.ts')
+  $serverDir = Join-Path $root 'server'
+  if (Test-Path -LiteralPath $serverDir -PathType Container) {
+    $names = New-Object System.Collections.Generic.List[string]
+    Get-ChildItem -LiteralPath $serverDir -Filter '*.ts' -File | ForEach-Object { $names.Add($_.Name) }
+    $names.Sort([System.StringComparer]::Ordinal)
+    foreach ($name in $names) { $relative.Add('server/' + $name) }
+  }
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $stream = New-Object System.IO.MemoryStream
+    foreach ($rel in $relative) {
+      $full = Join-Path $root $rel
+      if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
+      $nameBytes = [System.Text.Encoding]::UTF8.GetBytes($rel + "`n")
+      $stream.Write($nameBytes, 0, $nameBytes.Length)
+      $bytes = [System.IO.File]::ReadAllBytes($full)
+      $stream.Write($bytes, 0, $bytes.Length)
+    }
+    $hash = $sha.ComputeHash($stream.ToArray())
+    return -join ($hash | ForEach-Object { $_.ToString('x2') })
+  } finally {
+    $sha.Dispose()
+  }
+}
+
+function Stop-AgentDesktopServer {
+  $stopped = $false
+  if (Test-Path -LiteralPath $pidFile) {
+    $deskPid = (Get-Content -LiteralPath $pidFile -TotalCount 1 -ErrorAction SilentlyContinue)
+    if ($deskPid) { $deskPid = $deskPid.Trim() }
+    if ($deskPid -match '^\d+$') {
+      $process = Get-Process -Id ([int]$deskPid) -ErrorAction SilentlyContinue
+      if ($process -and $process.ProcessName -match '^bun') {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        $stopped = $true
+      }
+    }
+    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+  }
+  try {
+    $connections = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop)
+    foreach ($connection in $connections) {
+      $process = Get-Process -Id $connection.OwningProcess -ErrorAction SilentlyContinue
+      if ($process -and $process.ProcessName -match '^(bun|node)$') {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        $stopped = $true
+      }
+    }
+  } catch {}
+  if ($stopped) {
+    for ($k = 0; $k -lt 30; $k++) {
+      if (-not (Test-AgentDesktop)) { break }
+      Start-Sleep -Milliseconds 100
+    }
+  }
+  return $stopped
 }
 
 function Resolve-BunExecutable {
@@ -50,7 +115,21 @@ function Resolve-BunExecutable {
   return $null
 }
 
-if (-not (Test-AgentDesktop)) {
+$serverStamp = Get-ServerCodeStamp
+$health = Get-AgentDesktopHealth
+$reuseServer = $false
+if ($health -and $health.ok -eq $true) {
+  if ($health.codeStamp -eq $serverStamp) {
+    $reuseServer = $true
+  } else {
+    Write-Output 'Agent-Desktop server code changed on disk; restarting the old server process.'
+    [void](Stop-AgentDesktopServer)
+  }
+} else {
+  [void](Stop-AgentDesktopServer)
+}
+
+if (-not $reuseServer) {
   $bun = Resolve-BunExecutable
   if (-not $bun) {
     $shims = @(Get-Command bun -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -and $_.Source -match '\.(ps1|cmd|bat)$' })

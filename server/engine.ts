@@ -1217,10 +1217,36 @@ async function listCodexRows(): Promise<SessionRow[]> {
   return rows
 }
 
+function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve(fallback)
+    }, ms)
+    timer.unref?.()
+    promise.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      },
+      () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(fallback)
+      },
+    )
+  })
+}
+
 export async function listAllSessions(): Promise<SessionRow[]> {
   const [claudeResult, codexRows] = await Promise.all([
     listClaudeSessions().then((sessions) => sessions.map(claudeRow)),
-    listCodexRows().catch(() => [] as SessionRow[]),
+    withDeadline(listCodexRows().catch(() => [] as SessionRow[]), 8_000, [] as SessionRow[]),
   ])
   return [...codexRows, ...claudeResult].sort((a, b) => b.mtime - a.mtime)
 }

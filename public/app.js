@@ -181,7 +181,9 @@ const state = {
   deskVersion: '1.0.4',
   adapterFor: 'local engine (claude + codex)',
   backendReady: false,
+  backendStale: false,
   sessions: [],
+  sessionsLoadError: null,
   activeKey: null,
   activeSession: null,
   filter: ['all', 'claude', 'codex'].includes(localStorage.getItem('agent-desktop.filter.v2'))
@@ -273,17 +275,27 @@ function announce(message) {
 }
 
 async function api(path, options = {}) {
-  const init = { ...options, headers: new Headers(options.headers || {}) }
+  const { timeoutMs = 0, ...fetchOptions } = options
+  const init = { ...fetchOptions, headers: new Headers(fetchOptions.headers || {}) }
   if (init.body != null && !(init.body instanceof FormData) && typeof init.body !== 'string') {
     init.headers.set('content-type', 'application/json')
     init.body = JSON.stringify(init.body)
+  }
+  let timer = 0
+  if (timeoutMs > 0 && !init.signal) {
+    const controller = new AbortController()
+    init.signal = controller.signal
+    timer = window.setTimeout(() => controller.abort(), timeoutMs)
   }
   let response
   try {
     response = await fetch(path, init)
   } catch (error) {
-    setBackendAvailability(false, '无法连接桌面服务')
-    throw new Error(error?.message || '网络连接失败')
+    const timedOut = error?.name === 'AbortError'
+    setBackendAvailability(false, timedOut ? '本地引擎响应超时，请稍后重试或重启 Agent-Desktop' : '无法连接桌面服务')
+    throw new Error(timedOut ? '请求超时，请检查本地引擎是否仍在运行' : (error?.message || '网络连接失败'))
+  } finally {
+    if (timer) clearTimeout(timer)
   }
   const contentType = response.headers.get('content-type') || ''
   let payload = null
@@ -646,22 +658,30 @@ function setupNativeShell() {
 
 function setBackendAvailability(ready, message = '') {
   state.backendReady = ready
-  if (ready) {
+  const staleText = '本地引擎进程还是旧版本，请停止后重新启动 Agent-Desktop'
+  if (ready && !state.backendStale) {
     els.connectionBanner.hidden = true
     els.connectionBanner.classList.remove('is-offline')
     els.backendDot.className = 'service-dot is-ok'
+  } else if (ready && state.backendStale) {
+    els.connectionBanner.hidden = false
+    els.connectionBanner.classList.add('is-offline')
+    els.connectionBannerText.textContent = staleText
+    els.backendDot.className = 'service-dot is-error'
+    els.backendLabel.textContent = '本地引擎'
+    els.backendSub.textContent = '旧版本进程运行中，请重启桌面程序'
   } else {
     els.connectionBanner.hidden = false
     els.connectionBanner.classList.add('is-offline')
-    els.connectionBannerText.textContent = message || '无法连接本地引擎，正在等待服务恢复…'
+    els.connectionBannerText.textContent = state.backendStale ? staleText : (message || '无法连接本地引擎，正在等待服务恢复…')
     els.backendDot.className = 'service-dot is-error'
     els.backendLabel.textContent = '本地引擎未连接'
-    els.backendSub.textContent = message || '请确认 Agent-Desktop 服务正在运行'
+    els.backendSub.textContent = state.backendStale ? '旧版本进程运行中，请重启桌面程序' : (message || '请确认 Agent-Desktop 服务正在运行')
   }
 }
 
 function updateBackendFooter() {
-  if (!state.backendReady) return
+  if (!state.backendReady || state.backendStale) return
   els.backendDot.className = 'service-dot is-ok'
   els.backendLabel.textContent = '本地引擎'
   const claudeState = state.backends?.claude?.state
@@ -1200,6 +1220,10 @@ function renderSessionList() {
 
   els.sessionListLoading.hidden = state.appReady
   els.sessionListEmpty.hidden = !(state.appReady && visible.length === 0)
+  const emptyTitle = $('b', els.sessionListEmpty)
+  const emptyDetail = $('small', els.sessionListEmpty)
+  if (emptyTitle) emptyTitle.textContent = state.sessionsLoadError ? '历史会话读取失败' : '没有匹配的会话'
+  if (emptyDetail) emptyDetail.textContent = state.sessionsLoadError || '调整搜索词，或新建 Claude / Codex 会话'
   $$('.u417-filter button', els.sidebarRoot).forEach((button) => {
     const selected = button.dataset.sessionFilter === state.filter
     button.classList.toggle('is-active', selected)
@@ -3952,8 +3976,9 @@ function selectSession(key, options = {}) {
 async function refreshSessions(options = {}) {
   const { silent = true, initial = false } = options
   try {
-    const sessions = await api('/api/sessions')
+    const sessions = await api('/api/sessions', { timeoutMs: 15_000 })
     if (!Array.isArray(sessions)) throw new Error('会话列表格式不正确')
+    state.sessionsLoadError = null
     state.backendReady = true
     setBackendAvailability(true)
     const activeSession = state.activeSession
@@ -4000,8 +4025,11 @@ async function refreshSessions(options = {}) {
     renderSessionList()
     if (!silent) announce('会话列表已刷新')
   } catch (error) {
-    setBackendAvailability(false, error.message || '会话列表读取失败')
+    state.sessionsLoadError = error.message || '会话列表读取失败'
+    state.appReady = true
+    setBackendAvailability(false, state.sessionsLoadError)
     if (!silent) showToast(error.message || '刷新会话失败', { type: 'error' })
+    renderSessionList()
   }
 }
 
@@ -5648,9 +5676,9 @@ function setBannerConnecting() {
 
 async function loadBackendStatus() {
   const [models, backends, codexModels] = await Promise.allSettled([
-    api('/api/claude/model-names'),
-    api('/api/backends/status'),
-    api('/api/codex/models'),
+    api('/api/claude/model-names', { timeoutMs: 10_000 }),
+    api('/api/backends/status', { timeoutMs: 10_000 }),
+    api('/api/codex/models', { timeoutMs: 10_000 }),
   ])
   if (models.status === 'fulfilled' && models.value?.models && typeof models.value.models === 'object') state.modelNames = models.value.models
   if (backends.status === 'fulfilled' && backends.value && typeof backends.value === 'object') state.backends = backends.value
@@ -5663,15 +5691,16 @@ async function bootstrap(options = {}) {
   const { initial = false } = options
   setBannerConnecting()
   const [healthResult, configResult, modelsResult, backendsResult, codexModelsResult] = await Promise.allSettled([
-    api('/__desk/health'),
-    api('/api/config'),
-    api('/api/claude/model-names'),
-    api('/api/backends/status'),
-    api('/api/codex/models'),
+    api('/__desk/health', { timeoutMs: 10_000 }),
+    api('/api/config', { timeoutMs: 10_000 }),
+    api('/api/claude/model-names', { timeoutMs: 10_000 }),
+    api('/api/backends/status', { timeoutMs: 10_000 }),
+    api('/api/codex/models', { timeoutMs: 10_000 }),
   ])
   if (healthResult.status === 'fulfilled' && healthResult.value) {
     state.deskVersion = healthResult.value.deskVersion || state.deskVersion
     state.adapterFor = healthResult.value.adapterFor || state.adapterFor
+    state.backendStale = typeof healthResult.value.codeStamp !== 'string' || !healthResult.value.codeStamp
   }
   if (configResult.status !== 'fulfilled') {
     state.appReady = true
@@ -5793,7 +5822,7 @@ async function init() {
   await bootstrap({ initial: true })
 
   sessionPollTimer = window.setInterval(() => {
-    if (!document.hidden && state.backendReady) void refreshSessions({ silent: true })
+    if (!document.hidden && state.appReady) void refreshSessions({ silent: true })
   }, 30_000)
   backendPollTimer = window.setInterval(() => {
     if (!document.hidden && state.backendReady) void loadBackendStatus()
